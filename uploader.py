@@ -502,6 +502,47 @@ def cache_video_head_to_r2(file_path, file_size, duration, channel_id, message_i
         return None
 
 
+def r2_delete_caches(r2_caches):
+    """
+    Video doc-уудын r2_cache (head/tail) object-уудыг R2-оос устгана.
+    r2_caches: r2_cache dict-үүдийн жагсаалт (None байж болно).
+    Алдаа нь дуудагчийг унагахгүй — устгасан тоог буцаана.
+    """
+    if not r2_enabled():
+        return 0
+
+    keys = []
+    for cache in r2_caches or []:
+        if not cache:
+            continue
+        for k in (cache.get("head_key"), cache.get("tail_key")):
+            if k:
+                keys.append(k)
+
+    if not keys:
+        return 0
+
+    deleted = 0
+    bucket = os.environ["R2_BUCKET"]
+    # delete_objects нэг удаад хамгийн ихдээ 1000 key авна
+    for i in range(0, len(keys), 1000):
+        batch = keys[i:i + 1000]
+        try:
+            resp = _r2_client().delete_objects(
+                Bucket=bucket,
+                Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True},
+            )
+            errors = resp.get("Errors") or []
+            for err in errors:
+                print("❌ [R2 DELETE]", err.get("Key"), err.get("Code"), err.get("Message"))
+            deleted += len(batch) - len(errors)
+        except Exception as e:
+            print("❌ [R2 DELETE] failed:", repr(e))
+
+    print(f"[R2 DELETE] {deleted}/{len(keys)} object устгагдлаа")
+    return deleted
+
+
 def r2_plan_range(r2_cache, start, end):
     """
     [start, end] range-ийг R2-оос уншиж болох эсэхийг шийднэ.
@@ -564,9 +605,10 @@ def r2_open_range(key, obj_start, obj_end):
 # хэтрэхгүй — хэтрэх гэвэл хамгийн хуучнаас нь устгана. Render free plan-ийн
 # диск түр зуурынх (restart/deploy-д устна) — cache тул асуудалгүй.
 
-PREFETCH_BYTES = int(os.getenv("PREFETCH_MB", "40")) * 1024 * 1024
+PREFETCH_BYTES = int(os.getenv("PREFETCH_MB", "20")) * 1024 * 1024
 PREFETCH_DISK_MAX = int(float(os.getenv("PREFETCH_DISK_MAX_GB", "5")) * 1024 ** 3)
-PREFETCH_TTL = int(os.getenv("PREFETCH_TTL_MIN", "15")) * 60
+# Сүүлд ашигласнаас хойш хэдэн минут хадгалах (sliding). Ашиглах бүрт дахин сунгагдана.
+PREFETCH_TTL = int(os.getenv("PREFETCH_TTL_MIN", str(24 * 60))) * 60
 PREFETCH_WAIT = 8  # татаж дуусаагүй бол хэдэн секунд хүлээх
 PREFETCH_READ_CHUNK = 256 * 1024
 PREFETCH_DIR = Path(os.getenv("PREFETCH_DIR") or (Path(tempfile.gettempdir()) / "tg_prefetch"))
@@ -678,10 +720,16 @@ def telegram_prefetch_start(channel_id, message_id, start, length=PREFETCH_BYTES
         for k in [k for k, e in _prefetch.items() if e["expires"] <= now]:
             _prefetch_remove_locked(k)
 
-        if key in _prefetch:
-            return
+        existing = _prefetch.get(key)
+        if existing:
+            if existing["done"].is_set() and existing["size"] <= 0:
+                # Өмнөх татан авалт амжилтгүй болсон — TTL урт тул 1 өдөр хүлээлгүй дахин оролдоно
+                _prefetch_remove_locked(key)
+            else:
+                existing["expires"] = now + PREFETCH_TTL
+                return
 
-        # Дискний дээд хязгаар: хамгийн удахгүй хугацаа нь дуусахаас нь эхлэн устгана
+        # Дискний дээд хязгаар: хамгийн удаан ашиглагдаагүйгээс нь эхлэн устгана (LRU)
         while _prefetch and _prefetch_reserved + length > PREFETCH_DISK_MAX:
             oldest = min(_prefetch, key=lambda k: _prefetch[k]["expires"])
             _prefetch_remove_locked(oldest)
@@ -719,36 +767,75 @@ def telegram_prefetch_get(channel_id, message_id, start, end):
     """
     channel_id, message_id = int(channel_id), int(message_id)
 
+    # Зөвхөн start-ийг хамрах БОЛОМЖТОЙ entry-г авна: [e.start, e.start + reserved).
+    # Үгүй бол prefetch-ийн гадна seek хийхэд татаж дуусахыг дэмий хүлээдэг байсан.
     with _prefetch_lock:
         entries = [
             e for (c, m, _), e in _prefetch.items()
-            if c == channel_id and m == message_id and e["start"] <= start
+            if c == channel_id and m == message_id
+            and e["start"] <= start < e["start"] + e["reserved"]
         ]
 
+    if not entries:
+        print(f"[PREFETCH MISS] {channel_id}/{message_id} start={start:,}: prefetch entry алга → Telegram")
+
     for entry in entries:
-        if not entry["done"].wait(PREFETCH_WAIT):
-            continue
+        name = entry["path"].name
+        if not entry["done"].is_set():
+            print(f"[PREFETCH WAIT] {name} татаж дуусаагүй, {PREFETCH_WAIT}s хүлээнэ...")
+            waited = time.time()
+            if not entry["done"].wait(PREFETCH_WAIT):
+                print(f"[PREFETCH MISS] {name} {PREFETCH_WAIT}s-д дуусаагүй → Telegram")
+                continue
+            print(f"[PREFETCH WAIT] {name} бэлэн болсон ({time.time() - waited:.1f}s хүлээв)")
         s, size = entry["start"], entry["size"]
         if size <= 0 or start >= s + size:
+            print(
+                f"[PREFETCH MISS] {name} хамрахгүй: start={start:,} "
+                f"prefetch=[{s:,}-{s + size - 1:,}] → Telegram"
+            )
             continue
         last = min(end, s + size - 1)
 
         try:
             f = open(entry["path"], "rb")
             f.seek(start - s)
-        except OSError:
+        except OSError as e:
+            print(f"[PREFETCH MISS] {name} нээж чадсангүй: {e!r} → Telegram")
             continue
 
-        def _gen(f=f, remaining=last - start + 1):
+        # Ашиглагдсан тул хугацааг сунгана
+        with _prefetch_lock:
+            entry["expires"] = time.time() + PREFETCH_TTL
+
+        file_from, file_to = start - s, last - s
+        print(
+            f"[PREFETCH READ] {name} файл доторх байт={file_from:,}-{file_to:,} "
+            f"/ {size:,} ({file_from * 100 // size}%→{(file_to + 1) * 100 // size}%) "
+            f"| видеоны байт={start:,}-{last:,} | {(last - start + 1) / 1024 / 1024:.2f} MB"
+        )
+
+        def _gen(f=f, remaining=last - start + 1, name=name, file_from=file_from):
+            total = remaining
+            sent = 0
+            started = time.time()
             try:
                 while remaining > 0:
                     chunk = f.read(min(PREFETCH_READ_CHUNK, remaining))
                     if not chunk:
                         break
                     remaining -= len(chunk)
+                    sent += len(chunk)
                     yield chunk
             finally:
                 f.close()
+                elapsed = max(time.time() - started, 1e-6)
+                state = "дууссан" if sent >= total else "тасарсан"
+                print(
+                    f"[PREFETCH DONE] {name} {state}: файлын байт={file_from:,}-{file_from + sent - 1:,} "
+                    f"илгээв {sent / 1024 / 1024:.2f}/{total / 1024 / 1024:.2f} MB "
+                    f"in {elapsed:.2f}s ({sent / elapsed / 1024 / 1024:.1f} MB/s)"
+                )
 
         return _gen(), last
 

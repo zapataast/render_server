@@ -3127,7 +3127,15 @@ def stream_video(video_id):
         # R2 нээгдээгүй бол доорх Telegram stream ижил [start, end]-ийг өгнө.
 
     if prefetched:
-        print(f"[STREAM PREFETCH] bytes={start}-{end}")
+        if duration > 0:
+            bps = file_size / duration
+            print(
+                f"[STREAM PREFETCH] R2 head дууссан → prefetch-ээс уншиж байна | "
+                f"bytes={start:,}-{end:,} ≈ {int(start / bps // 60)}:{start / bps % 60:04.1f}"
+                f" – {int(end / bps // 60)}:{end / bps % 60:04.1f}"
+            )
+        else:
+            print(f"[STREAM PREFETCH] R2 head дууссан → prefetch-ээс уншиж байна | bytes={start:,}-{end:,}")
         return Response(
             stream_with_context(prefetched),
             status=status,
@@ -3977,13 +3985,19 @@ def admin_update_video(video_id):
     "/api/admin/videos/<video_id>",
     methods=["DELETE"],
 )
+@admin_required
 def admin_delete_video(video_id):
 
-    result = videos_collection.delete_one(
-        get_video_query(
-            video_id
-        )
-    )
+    query = get_video_query(video_id)
+    video = videos_collection.find_one(query, {"r2_cache": 1})
+
+    if not video:
+        return jsonify({
+            "success": False,
+            "message": "Видео олдсонгүй.",
+        }), 404
+
+    result = videos_collection.delete_one({"_id": video["_id"]})
 
     if result.deleted_count == 0:
 
@@ -3991,6 +4005,9 @@ def admin_delete_video(video_id):
             "success": False,
             "message": "Видео олдсонгүй.",
         }), 404
+
+    # Mongo-оос устсаны дараа R2 cache-ийг цэвэрлэнэ (алдаа гарвал зөвхөн log)
+    r2_delete_caches([video.get("r2_cache")])
 
     return jsonify({
         "success": True,
@@ -4009,11 +4026,21 @@ def admin_delete_video(video_id):
     "/api/admin/videos",
     methods=["DELETE"],
 )
+@admin_required
 def admin_delete_all_videos():
+
+    r2_caches = [
+        v.get("r2_cache")
+        for v in videos_collection.find(
+            {"r2_cache": {"$ne": None}}, {"r2_cache": 1}
+        )
+    ]
 
     result = videos_collection.delete_many(
         {}
     )
+
+    r2_delete_caches(r2_caches)
 
     return jsonify({
         "success": True,
