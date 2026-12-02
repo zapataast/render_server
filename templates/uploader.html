@@ -65,6 +65,15 @@
               <option value="pro">Pro</option>
             </select>
           </div>
+
+          <div class="upload-field full">
+            <label style="display:flex;align-items:center;gap:10px;cursor:{% if r2_configured %}pointer{% else %}not-allowed{% endif %};text-transform:none;">
+              <input type="checkbox" name="r2_cache" value="1" style="width:18px;height:18px;margin:0;flex:none;"
+                     {% if r2_configured %}checked{% else %}disabled{% endif %}>
+              <span>Эхний хэсгийг Cloudflare R2-д хадгалах (хурдан эхлүүлэх)</span>
+            </label>
+            <small>{% if r2_configured %}Сонгоогүй бол видео зөвхөн Telegram-аас тоглоно.{% else %}R2 тохиргоо (R2_ACCOUNT_ID …) хийгдээгүй байна.{% endif %}</small>
+          </div>
         </div>
 
         <div class="upload-section-title second"><span>02</span><h2>Video сонгох</h2></div>

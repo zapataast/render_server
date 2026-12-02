@@ -4,10 +4,16 @@ from pathlib import Path
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 import asyncio
+import tempfile
 import threading
 import time
 
 TELEGRAM_CACHE_TTL = 10 * 60
+# Channel entity өөрчлөгддөггүй, харин resolve_channel (iter_dialogs) удаан тул удаан хадгална.
+TELEGRAM_CHANNEL_CACHE_TTL = 6 * 60 * 60
+# Media-ийн file_reference хэдэн цагийн дараа хуучирч болно. Хуучирвал
+# telegram_range_stream алдаан дээр cache-ийг устгаж, дараагийн request дахин авна.
+TELEGRAM_MEDIA_CACHE_TTL = 60 * 60
 TELEGRAM_CHUNK_SIZE = 512 * 1024
 
 _telegram_channel_cache = {}
@@ -144,10 +150,10 @@ def _cache_get(cache, key):
         return value
 
 
-def _cache_set(cache, key, value):
+def _cache_set(cache, key, value, ttl=TELEGRAM_CACHE_TTL):
     with _telegram_cache_lock:
         cache[key] = (
-            time.time() + TELEGRAM_CACHE_TTL,
+            time.time() + ttl,
             value,
         )
 async def get_cached_telegram_channel(client, channel_id):
@@ -171,6 +177,7 @@ async def get_cached_telegram_channel(client, channel_id):
             _telegram_channel_cache,
             cache_key,
             channel,
+            ttl=TELEGRAM_CHANNEL_CACHE_TTL,
         )
 
     return channel
@@ -226,7 +233,7 @@ async def get_cached_telegram_media(client, channel, channel_id, message_id):
     if not message or not message.media:
         raise RuntimeError("Telegram video олдсонгүй.")
 
-    _cache_set(_telegram_message_cache, key, message.media)
+    _cache_set(_telegram_message_cache, key, message.media, ttl=TELEGRAM_MEDIA_CACHE_TTL)
     return message.media
 def telegram_range_stream(channel_id, message_id, start, end):
     ensure_started()
@@ -327,6 +334,426 @@ def telegram_range_stream(channel_id, message_id, start, end):
                 run_tg(_close(), timeout=10)
             except Exception:
                 pass
+
+# =====================================================================
+# CLOUDFLARE R2 — видеоны эхний хэсгийг (≈3 минут) хурдан эхлүүлэхэд зориулж хадгална
+# =====================================================================
+# Зөвхөн ШИНЭЭР upload хийсэн видеод ажиллана. Хуучин видеонууд Telegram-аас
+# л уншигдана. R2 env тохируулаагүй эсвэл R2 алдаа гарвал Telegram руу буцна.
+#
+# Mongo video doc-д хадгалагдах бүтэц:
+#   "r2_cache": {
+#       "head_key": "...", "head_bytes": int,          # [0, head_bytes) байт
+#       "tail_key": "..." | None, "tail_start": int|None # moov атом файлын төгсгөлд байвал
+#   }
+
+R2_HEAD_SECONDS = int(os.getenv("R2_HEAD_SECONDS", "240"))
+R2_HEAD_FALLBACK_BYTES = 50 * 1024 * 1024   # duration мэдэгдэхгүй үед
+R2_HEAD_MAX_BYTES = 200 * 1024 * 1024       # нэг видеонд хамгийн ихдээ
+R2_TAIL_MAX_BYTES = 32 * 1024 * 1024        # moov атом үүнээс том бол tail хадгалахгүй
+R2_STREAM_CHUNK = 256 * 1024
+
+_r2 = None
+_r2_lock = threading.Lock()
+
+
+def r2_enabled():
+    return all(os.getenv(k) for k in (
+        "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET",
+    ))
+
+
+def _r2_client():
+    global _r2
+    with _r2_lock:
+        if _r2 is None:
+            import boto3
+            from botocore.config import Config
+
+            _r2 = boto3.client(
+                "s3",
+                endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+                region_name="auto",
+                config=Config(
+                    signature_version="s3v4",
+                    connect_timeout=5,
+                    read_timeout=30,
+                    retries={"max_attempts": 3, "mode": "standard"},
+                    # R2 нь botocore-ийн шинэ default checksum-уудыг бүрэн дэмждэггүй
+                    request_checksum_calculation="when_required",
+                    response_checksum_validation="when_required",
+                ),
+            )
+        return _r2
+
+
+class _LimitedReader:
+    """Файлын [offset, offset+limit) хэсгийг санах ойд бүтнээр нь ачаалалгүй уншина."""
+
+    def __init__(self, f, limit):
+        self._f = f
+        self._remaining = limit
+
+    def read(self, n=-1):
+        if self._remaining <= 0:
+            return b""
+        if n is None or n < 0 or n > self._remaining:
+            n = self._remaining
+        data = self._f.read(n)
+        self._remaining -= len(data)
+        return data
+
+
+def _find_mp4_box(path, box_type):
+    """MP4-ийн дээд түвшний box-ийг (жишээ нь b"moov") хайж (offset, size) буцаана."""
+    try:
+        with open(path, "rb") as f:
+            total = os.fstat(f.fileno()).st_size
+            pos = 0
+            while pos + 8 <= total:
+                f.seek(pos)
+                header = f.read(8)
+                size = int.from_bytes(header[:4], "big")
+                kind = header[4:8]
+                header_len = 8
+                if size == 1:
+                    size = int.from_bytes(f.read(8), "big")
+                    header_len = 16
+                elif size == 0:
+                    size = total - pos
+                if size < header_len:
+                    return None
+                if kind == box_type:
+                    return pos, size
+                pos += size
+    except OSError:
+        pass
+    return None
+
+
+def _r2_put_range(path, key, offset, length):
+    with open(path, "rb") as f:
+        f.seek(offset)
+        _r2_client().upload_fileobj(
+            _LimitedReader(f, length),
+            os.environ["R2_BUCKET"],
+            key,
+            ExtraArgs={"ContentType": "application/octet-stream"},
+        )
+
+
+def cache_video_head_to_r2(file_path, file_size, duration, channel_id, message_id):
+    """
+    Видеоны эхний ~R2_HEAD_SECONDS секундийг R2 руу хуулна.
+    Амжилттай бол Mongo-д хадгалах dict, үгүй бол None буцаана.
+    R2 алдаа нь upload-ыг унагахгүй — видео Telegram-аас тоглосоор байна.
+    """
+    if not r2_enabled():
+        return None
+
+    try:
+        file_size = int(file_size)
+        duration = float(duration or 0)
+
+        if duration > 0:
+            # VBR-ийн хэлбэлзэлд 10% нөөц нэмнэ
+            head_bytes = int(file_size * R2_HEAD_SECONDS / duration * 1.1)
+        else:
+            head_bytes = R2_HEAD_FALLBACK_BYTES
+
+        # moov атом эхэнд байвал заавал бүтнээр нь head-д оруулна
+        moov = _find_mp4_box(file_path, b"moov")
+        tail_start = None
+        if moov:
+            moov_start, moov_size = moov
+            if moov_start < head_bytes:
+                head_bytes = max(head_bytes, moov_start + moov_size)
+            elif file_size - moov_start <= R2_TAIL_MAX_BYTES:
+                # faststart биш файл: browser эхлээд төгсгөлийг асуудаг
+                tail_start = moov_start
+
+        head_bytes = max(1, min(head_bytes, R2_HEAD_MAX_BYTES, file_size))
+
+        base = f"video-cache/{int(channel_id)}_{int(message_id)}"
+        head_key = f"{base}_head"
+        tail_key = f"{base}_tail" if tail_start is not None else None
+
+        started = time.time()
+        _r2_put_range(file_path, head_key, 0, head_bytes)
+        if tail_key:
+            _r2_put_range(file_path, tail_key, tail_start, file_size - tail_start)
+
+        print(
+            f"[R2 CACHE] {base} head={head_bytes / 1024 / 1024:.1f} MB "
+            f"tail={'%.1f MB' % ((file_size - tail_start) / 1024 / 1024) if tail_key else '-'} "
+            f"in {time.time() - started:.1f}s"
+        )
+
+        return {
+            "head_key": head_key,
+            "head_bytes": head_bytes,
+            "tail_key": tail_key,
+            "tail_start": tail_start,
+        }
+    except Exception as e:
+        print("❌ [R2 CACHE] upload failed:", repr(e))
+        return None
+
+
+def r2_plan_range(r2_cache, start, end):
+    """
+    [start, end] range-ийг R2-оос уншиж болох эсэхийг шийднэ.
+    Болох бол (key, obj_start, obj_end, new_end) буцаана. new_end нь head-ийн
+    хил давж байвал таслагдсан end — browser үлдсэнийг дараагийн request-ээр авна.
+    """
+    if not r2_cache or not r2_enabled():
+        return None
+
+    head_key = r2_cache.get("head_key")
+    head_bytes = int(r2_cache.get("head_bytes") or 0)
+    if head_key and start < head_bytes:
+        new_end = min(end, head_bytes - 1)
+        return head_key, start, new_end, new_end
+
+    tail_key = r2_cache.get("tail_key")
+    tail_start = r2_cache.get("tail_start")
+    if tail_key and tail_start is not None and start >= int(tail_start):
+        tail_start = int(tail_start)
+        return tail_key, start - tail_start, end - tail_start, end
+
+    return None
+
+
+def r2_open_range(key, obj_start, obj_end):
+    """
+    R2 object-ийн range-ийг нээнэ. Response эхлэхээс ӨМНӨ дуудна —
+    алдаа гарвал None буцааж, дуудагч Telegram руу буцах боломжтой.
+    """
+    try:
+        resp = _r2_client().get_object(
+            Bucket=os.environ["R2_BUCKET"],
+            Key=key,
+            Range=f"bytes={obj_start}-{obj_end}",
+        )
+    except Exception as e:
+        print("❌ [R2 STREAM] open failed:", key, repr(e))
+        return None
+
+    body = resp["Body"]
+
+    def _gen():
+        try:
+            for chunk in body.iter_chunks(R2_STREAM_CHUNK):
+                yield chunk
+        finally:
+            body.close()
+
+    return _gen()
+
+
+# =====================================================================
+# TELEGRAM PREFETCH — R2 head тоглож байх хооронд дараагийн хэсгийг бэлдэнэ
+# =====================================================================
+# R2 → Telegram шилжих мөчид Telegram "хүйтэн" байдаг (channel/message хайх,
+# файлын DC-тэй холбогдох) тул гацдаг. Head тоглож эхлэхэд head-ийн араас
+# PREFETCH_BYTES-ийг background-д ДИСК рүү татаж, cache-уудыг халаана.
+#
+# RAM биш дискэнд хадгална (PREFETCH_DIR). Нийт хэмжээ PREFETCH_DISK_MAX-аас
+# хэтрэхгүй — хэтрэх гэвэл хамгийн хуучнаас нь устгана. Render free plan-ийн
+# диск түр зуурынх (restart/deploy-д устна) — cache тул асуудалгүй.
+
+PREFETCH_BYTES = int(os.getenv("PREFETCH_MB", "40")) * 1024 * 1024
+PREFETCH_DISK_MAX = int(float(os.getenv("PREFETCH_DISK_MAX_GB", "5")) * 1024 ** 3)
+PREFETCH_TTL = int(os.getenv("PREFETCH_TTL_MIN", "15")) * 60
+PREFETCH_WAIT = 8  # татаж дуусаагүй бол хэдэн секунд хүлээх
+PREFETCH_READ_CHUNK = 256 * 1024
+PREFETCH_DIR = Path(os.getenv("PREFETCH_DIR") or (Path(tempfile.gettempdir()) / "tg_prefetch"))
+
+_prefetch = {}            # key -> entry
+_prefetch_reserved = 0    # бүх entry-д нөөцөлсөн байт (татаж байгаа ч гэсэн)
+_prefetch_lock = threading.Lock()
+_prefetch_dir_ready = False
+
+
+def _prefetch_prepare_dir():
+    """Анх удаа: хавтсыг үүсгэж, өмнөх процессоос үлдсэн (бүртгэлгүй) файлуудыг устгана."""
+    global _prefetch_dir_ready
+    if _prefetch_dir_ready:
+        return
+    PREFETCH_DIR.mkdir(parents=True, exist_ok=True)
+    for p in PREFETCH_DIR.glob("*"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    _prefetch_dir_ready = True
+
+
+def _prefetch_remove_locked(key):
+    """_prefetch_lock барьсан үед дуудна."""
+    global _prefetch_reserved
+    entry = _prefetch.pop(key, None)
+    if not entry:
+        return
+    _prefetch_reserved -= entry["reserved"]
+    for p in (entry["path"], entry["path"].with_suffix(".part")):
+        try:
+            p.unlink()
+        except OSError:
+            # Windows дээр уншиж байгаа файлыг устгаж болохгүй — дараа нь цэвэрлэгдэнэ
+            pass
+
+
+async def _prefetch_job(entry, channel_id, message_id, start, length):
+    it = None
+    part = entry["path"].with_suffix(".part")
+    try:
+        started = time.time()
+        channel = await get_cached_telegram_channel(_client, channel_id)
+        media = await get_cached_telegram_media(_client, channel, channel_id, message_id)
+
+        aligned = (start // TELEGRAM_CHUNK_SIZE) * TELEGRAM_CHUNK_SIZE
+        skip = start - aligned
+        written = 0
+
+        it = _client.iter_download(media, offset=aligned, request_size=TELEGRAM_CHUNK_SIZE)
+        with open(part, "wb") as f:
+            async for chunk in it:
+                chunk = bytes(chunk)
+                if skip:
+                    if skip >= len(chunk):
+                        skip -= len(chunk)
+                        continue
+                    chunk = chunk[skip:]
+                    skip = 0
+                chunk = chunk[:length - written]
+                f.write(chunk)
+                written += len(chunk)
+                if written >= length:
+                    break
+
+        if written <= 0:
+            raise RuntimeError("prefetch: өгөгдөл ирсэнгүй")
+
+        os.replace(part, entry["path"])
+        entry["size"] = written
+        print(
+            f"[PREFETCH] {channel_id}/{message_id} start={start:,} "
+            f"{written / 1024 / 1024:.1f} MB → disk in {time.time() - started:.1f}s"
+        )
+    except Exception as e:
+        print("❌ [PREFETCH] failed:", repr(e))
+        entry["size"] = 0
+        try:
+            part.unlink()
+        except OSError:
+            pass
+    finally:
+        if it is not None:
+            try:
+                r = it.close()
+                if asyncio.iscoroutine(r):
+                    await r
+            except Exception:
+                pass
+        entry["done"].set()
+
+
+def telegram_prefetch_start(channel_id, message_id, start, length=PREFETCH_BYTES):
+    """Background-д [start, start+length) хэсгийг диск рүү татаж эхлүүлнэ. Хүлээхгүй, давхардахгүй."""
+    global _prefetch_reserved
+    channel_id, message_id, start, length = int(channel_id), int(message_id), int(start), int(length)
+    key = (channel_id, message_id, start)
+    now = time.time()
+
+    with _prefetch_lock:
+        try:
+            _prefetch_prepare_dir()
+        except OSError as e:
+            print("❌ [PREFETCH] dir error:", repr(e))
+            return
+
+        for k in [k for k, e in _prefetch.items() if e["expires"] <= now]:
+            _prefetch_remove_locked(k)
+
+        if key in _prefetch:
+            return
+
+        # Дискний дээд хязгаар: хамгийн удахгүй хугацаа нь дуусахаас нь эхлэн устгана
+        while _prefetch and _prefetch_reserved + length > PREFETCH_DISK_MAX:
+            oldest = min(_prefetch, key=lambda k: _prefetch[k]["expires"])
+            _prefetch_remove_locked(oldest)
+        if _prefetch_reserved + length > PREFETCH_DISK_MAX:
+            return
+
+        entry = {
+            "start": start,
+            "path": PREFETCH_DIR / f"{channel_id}_{message_id}_{start}.bin",
+            "size": 0,
+            "reserved": length,
+            "done": threading.Event(),
+            "expires": now + PREFETCH_TTL,
+        }
+        _prefetch[key] = entry
+        _prefetch_reserved += length
+
+    try:
+        ensure_started()
+        asyncio.run_coroutine_threadsafe(
+            _prefetch_job(entry, channel_id, message_id, start, length),
+            _loop,
+        )
+    except Exception as e:
+        print("❌ [PREFETCH] schedule failed:", repr(e))
+        with _prefetch_lock:
+            _prefetch_remove_locked(key)
+
+
+def telegram_prefetch_get(channel_id, message_id, start, end):
+    """
+    Диск дээрх prefetch-ээс [start, end]-ийг (эсвэл байгаа хэсгийг нь) уншина.
+    Олдвол (generator, шинэ_end) буцаана; үгүй бол None — дуудагч ердийн
+    Telegram stream ашиглана. Файлыг response эхлэхээс өмнө нээнэ.
+    """
+    channel_id, message_id = int(channel_id), int(message_id)
+
+    with _prefetch_lock:
+        entries = [
+            e for (c, m, _), e in _prefetch.items()
+            if c == channel_id and m == message_id and e["start"] <= start
+        ]
+
+    for entry in entries:
+        if not entry["done"].wait(PREFETCH_WAIT):
+            continue
+        s, size = entry["start"], entry["size"]
+        if size <= 0 or start >= s + size:
+            continue
+        last = min(end, s + size - 1)
+
+        try:
+            f = open(entry["path"], "rb")
+            f.seek(start - s)
+        except OSError:
+            continue
+
+        def _gen(f=f, remaining=last - start + 1):
+            try:
+                while remaining > 0:
+                    chunk = f.read(min(PREFETCH_READ_CHUNK, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+            finally:
+                f.close()
+
+        return _gen(), last
+
+    return None
+
 
 # Анхааруулга: Flask route-оос asyncio.run() ашиглаж Telegram дуудаж БОЛОХГҮЙ.
 # _client нь background loop-д холбогдсон тул өөр loop-оос ашиглах, эсвэл

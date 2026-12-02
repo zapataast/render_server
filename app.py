@@ -2283,6 +2283,7 @@ def uploader_page():
         display_phone=display_phone,
         max_upload_mb=MAX_UPLOAD_MB,
         django_configured=bool(os.getenv("DJANGO_API_URL")),
+        r2_configured=r2_enabled(),
     )
 
 
@@ -2311,6 +2312,7 @@ def upload_video():
     print("🐍 File: render_server/app.py | Line: 490 | upload_video ~ anime_id_raw",anime_id_raw)
     episode_raw = (request.form.get("episode_number") or "").strip()
     duration_raw = (request.form.get("duration") or "").strip()
+    use_r2_cache = request.form.get("r2_cache") == "1"
 
     if not title:
         return jsonify({"ok": False, "error": "Title заавал оруулна."}), 400
@@ -2338,6 +2340,20 @@ def upload_video():
         caption = title + (f" - EP {episode_number}" if episode_number is not None else "")
 
         telegram_result = upload_video_to_telegram_sync(temp_path, caption=caption)
+
+        # Uploader дээр checkbox сонгосон бол эхний хэсгийг Cloudflare R2-д хадгална
+        # (хурдан эхлүүлэх). Сонгоогүй эсвэл алдаа гарвал None → зөвхөн Telegram.
+        r2_cache = None
+        if use_r2_cache:
+            r2_cache = cache_video_head_to_r2(
+                temp_path,
+                file_size,
+                duration,
+                telegram_result["channel_id"],
+                telegram_result["message_id"],
+            )
+        else:
+            print("[R2] skipped: checkbox унтраалттай")
         cloudinary_screenshots = []
         screenshot = get_random_video_screenshot(temp_path, duration)
 
@@ -2377,6 +2393,7 @@ def upload_video():
             "file_size": telegram_result.get("file_size") or file_size,
             "duration": duration,
             "screenshot": cloudinary_screenshot,
+            "r2_cache": r2_cache,
             "is_uploaded": True,
         }
 
@@ -3021,6 +3038,21 @@ def stream_video(video_id):
             )
 
         status = 206
+
+    # Шинэ видеонуудын эхний хэсэг (болон faststart биш бол төгсгөл) R2-д байна.
+    # Head-ийн хил давсан range-ийг хил дээр нь таслана.
+    r2_plan = r2_plan_range(video.get("r2_cache"), start, end) if status == 206 else None
+    if r2_plan:
+        end = r2_plan[3]
+
+    # Head-ийн араас prefetch хийсэн хэсэг санах ойд байвал шууд түүнийг өгнө
+    # (R2 → Telegram шилжилтийн гацалтыг арилгана).
+    prefetched = None
+    if status == 206 and not r2_plan and video.get("r2_cache"):
+        prefetched = telegram_prefetch_get(channel_id, message_id, start, end)
+        if prefetched:
+            prefetched, end = prefetched
+
     content_length = end - start + 1
 
    
@@ -3076,6 +3108,33 @@ def stream_video(video_id):
     if rate == RATE_SLOW:
         print("[STREAM SLOW] rate", tok[:6])
         return jsonify(error="too_many_requests"), 429, {"Retry-After": "2"}
+
+    if r2_plan:
+        key, obj_start, obj_end, _ = r2_plan
+        r2_body = r2_open_range(key, obj_start, obj_end)
+        if r2_body is not None:
+            print(f"[STREAM R2] {key} bytes={obj_start}-{obj_end}")
+            head_bytes = int((video.get("r2_cache") or {}).get("head_bytes") or 0)
+            if key.endswith("_head") and 0 < head_bytes < file_size:
+                telegram_prefetch_start(channel_id, message_id, head_bytes)
+            return Response(
+                stream_with_context(r2_body),
+                status=status,
+                headers=headers,
+                content_type=mime_type,
+                direct_passthrough=True,
+            )
+        # R2 нээгдээгүй бол доорх Telegram stream ижил [start, end]-ийг өгнө.
+
+    if prefetched:
+        print(f"[STREAM PREFETCH] bytes={start}-{end}")
+        return Response(
+            stream_with_context(prefetched),
+            status=status,
+            headers=headers,
+            content_type=mime_type,
+            direct_passthrough=True,
+        )
 
     return Response(
         stream_with_context(

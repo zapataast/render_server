@@ -355,6 +355,10 @@ def verify_create_session(phone="85963616",code = None , verify_url=None,api_key
     return r.json();
 
 
+def verify_qpay_invoices():
+    pass 
+
+
 def send_anime_info_to_mongodb(metadata,anime_collection):
     try:
         now = datetime.now(timezone.utc)
