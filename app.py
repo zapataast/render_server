@@ -531,16 +531,12 @@ def get_current_user():
     except Exception:
         return None
 @app.route("/admin/home-slides")
+@admin_required
 def home_slides_admin_page():
 
     return render_template(
         "home_slides_admin.html"
     )
-
-@app.route(
-    "/api/admin/home-slides",
-    methods=["GET"],
-)
 
 def upload_image_to_cloudinary(
     image_bytes,
@@ -637,6 +633,12 @@ def upload_image_to_cloudinary(
         print("Cloudinary image upload error:", exc)
         return None
 
+
+@app.route(
+    "/api/admin/home-slides",
+    methods=["GET"],
+)
+@admin_required
 def api_home_slides_list():
 
     slides = list(
@@ -711,6 +713,7 @@ def api_home_slides_list():
     "/api/admin/home-slides/create",
     methods=["POST"],
 )
+@admin_required
 def api_home_slide_create():
 
     data = request.get_json(
@@ -809,6 +812,7 @@ def api_home_slide_create():
     "/api/admin/home-slides/<slide_id>",
     methods=["PUT"],
 )
+@admin_required
 def api_home_slide_update(
     slide_id
 ):
@@ -930,6 +934,7 @@ def api_home_slide_update(
     "/api/admin/home-slides/<slide_id>",
     methods=["DELETE"],
 )
+@admin_required
 def api_home_slide_delete(
     slide_id
 ):
