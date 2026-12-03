@@ -7,3 +7,5 @@ venv/
 *.session-journal
 Working.mkv
 .DS_Store
+video_segments/
+tg_prefetch/

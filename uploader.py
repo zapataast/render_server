@@ -595,6 +595,181 @@ def r2_open_range(key, obj_start, obj_end):
 
 
 # =====================================================================
+# DISK SEGMENT — видеоны дундах хэсгийг (жишээ нь 4–10 мин) local диск дээр
+# =====================================================================
+# Upload хийх үед temp файлаас [start_sec, end_sec]-д харгалзах byte-уудыг
+# SEGMENT_DIR руу хуулж, Mongo-д:
+#   "disk_segment": {"file": "<ch>_<msg>_<start>.bin", "start": int, "end": int}
+# (end — exclusive) гэж хадгална. /stream энэ хооронд орох range-ийг дискээс өгнө.
+#
+# АНХААР: Render-ийн энгийн диск deploy/restart-д УСТДАГ. Байнга хадгалах бол
+# Render Persistent Disk холбоод SEGMENT_DIR-ийг түүн рүү заа (жишээ: /data/segments).
+# Файл алга болсон бол stream автоматаар Telegram руу буцна.
+
+SEGMENT_DIR = Path(os.getenv("SEGMENT_DIR") or (Path(__file__).resolve().parent / "video_segments"))
+SEGMENT_START_SECONDS = int(os.getenv("SEGMENT_START_SECONDS", "240"))   # 4 мин
+SEGMENT_END_SECONDS = int(os.getenv("SEGMENT_END_SECONDS", "600"))       # 10 мин
+SEGMENT_MAX_BYTES = int(os.getenv("SEGMENT_MAX_MB", "500")) * 1024 * 1024
+SEGMENT_READ_CHUNK = 256 * 1024
+# SEGMENT_DIR-ийн нийт дээд хэмжээ. Хэтрэх гэвэл хамгийн удаан ашиглаагүй
+# segment-ээс нь устгана (устгагдсан видео Telegram-аас тоглосоор байна).
+SEGMENT_DIR_MAX = int(float(os.getenv("SEGMENT_DIR_MAX_GB", "20")) * 1024 ** 3)
+_segment_lock = threading.Lock()
+
+
+def _segment_make_room(need):
+    """SEGMENT_DIR-д need байт багтаахын тулд хуучин segment-үүдийг устгана. Багтвал True."""
+    if need > SEGMENT_DIR_MAX:
+        return False
+    files = []
+    total = 0
+    for p in SEGMENT_DIR.glob("*.bin"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        files.append((st.st_mtime, st.st_size, p))
+        total += st.st_size
+    files.sort()  # mtime — хамгийн удаан ашиглаагүй нь эхэнд
+    for _, size, p in files:
+        if total + need <= SEGMENT_DIR_MAX:
+            break
+        try:
+            p.unlink()
+            total -= size
+            print(f"[SEGMENT EVICT] {p.name} {size / 1024 / 1024:.1f} MB (дискний хязгаар)")
+        except OSError:
+            pass
+    return total + need <= SEGMENT_DIR_MAX
+
+
+def _segment_path(seg):
+    name = os.path.basename(str((seg or {}).get("file") or ""))
+    return SEGMENT_DIR / name if name else None
+
+
+def cache_video_segment_to_disk(file_path, file_size, duration, channel_id, message_id,
+                                start_sec=SEGMENT_START_SECONDS, end_sec=SEGMENT_END_SECONDS):
+    """
+    [start_sec, end_sec] хэсгийг диск рүү хуулна. Амжилттай бол Mongo-д хадгалах
+    dict, үгүй бол None. Алдаа нь upload-ыг унагахгүй.
+    """
+    try:
+        file_size = int(file_size)
+        duration = float(duration or 0)
+        start_sec, end_sec = float(start_sec), float(end_sec)
+        if duration <= 0 or start_sec >= duration or end_sec <= start_sec:
+            print(f"[SEGMENT] skipped: duration={duration} start={start_sec} end={end_sec}")
+            return None
+
+        end_sec = min(end_sec, duration)
+        bps = file_size / duration
+        # VBR-ийн хэлбэлзэлд хоёр талд нь 5% нөөц
+        start_b = max(0, int(bps * start_sec * 0.95))
+        end_b = min(file_size, int(bps * end_sec * 1.05))
+        end_b = min(end_b, start_b + SEGMENT_MAX_BYTES)
+        if end_b <= start_b:
+            return None
+
+        SEGMENT_DIR.mkdir(parents=True, exist_ok=True)
+        name = f"{int(channel_id)}_{int(message_id)}_{start_b}.bin"
+        path = SEGMENT_DIR / name
+        part = path.with_suffix(".part")
+
+        started = time.time()
+        remaining = end_b - start_b
+        # Lock: зэрэг upload хийхэд хоёулаа "багтана" гэж бодоод хязгаар давахаас сэргийлнэ
+        with _segment_lock:
+            if not _segment_make_room(end_b - start_b):
+                print(f"[SEGMENT] skipped: SEGMENT_DIR_MAX ({SEGMENT_DIR_MAX / 1024 ** 3:.0f} GB) багтахгүй")
+                return None
+            with open(file_path, "rb") as src, open(part, "wb") as dst:
+                src.seek(start_b)
+                while remaining > 0:
+                    chunk = src.read(min(4 * 1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    remaining -= len(chunk)
+            written = (end_b - start_b) - remaining
+            if written <= 0:
+                part.unlink(missing_ok=True)
+                return None
+            os.replace(part, path)
+
+        print(
+            f"[SEGMENT] {name} {start_sec / 60:.1f}–{end_sec / 60:.1f} мин "
+            f"{written / 1024 / 1024:.1f} MB → {SEGMENT_DIR} in {time.time() - started:.1f}s"
+        )
+        return {"file": name, "start": start_b, "end": start_b + written}
+    except Exception as e:
+        print("❌ [SEGMENT] save failed:", repr(e))
+        return None
+
+
+def disk_segment_get(seg, start, end):
+    """
+    start нь segment дотор байвал (generator, шинэ_end) буцаана — end-ийг
+    segment-ийн хил дээр таслана. Үгүй/файл алга бол None → Telegram.
+    """
+    if not seg:
+        return None
+    try:
+        s, e = int(seg["start"]), int(seg["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (s <= start < e):
+        return None
+
+    path = _segment_path(seg)
+    try:
+        if path is None or path.stat().st_size != e - s:
+            return None
+        f = open(path, "rb")
+        f.seek(start - s)
+    except OSError:
+        return None
+
+    # Уншихад mtime-ийг шинэчилнэ → evict хийхэд "саяхан ашигласан" гэж тооцогдоно
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+    last = min(end, e - 1)
+
+    def _gen(f=f, remaining=last - start + 1):
+        try:
+            while remaining > 0:
+                chunk = f.read(min(SEGMENT_READ_CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            f.close()
+
+    return _gen(), last
+
+
+def disk_segment_delete(segs):
+    """Video устгах үед диск дээрх segment файлуудыг устгана."""
+    n = 0
+    for seg in segs or []:
+        path = _segment_path(seg)
+        if not path:
+            continue
+        try:
+            path.unlink()
+            n += 1
+        except OSError:
+            pass
+    if n:
+        print(f"[SEGMENT DELETE] {n} файл устгагдлаа")
+    return n
+
+
+# =====================================================================
 # TELEGRAM PREFETCH — R2 head тоглож байх хооронд дараагийн хэсгийг бэлдэнэ
 # =====================================================================
 # R2 → Telegram шилжих мөчид Telegram "хүйтэн" байдаг (channel/message хайх,
@@ -605,6 +780,8 @@ def r2_open_range(key, obj_start, obj_end):
 # хэтрэхгүй — хэтрэх гэвэл хамгийн хуучнаас нь устгана. Render free plan-ийн
 # диск түр зуурынх (restart/deploy-д устна) — cache тул асуудалгүй.
 
+# Одоогоор УНТРААЛТТАЙ (оронд нь disk segment ашиглана). Асаах бол PREFETCH_ENABLED=1.
+PREFETCH_ENABLED = os.getenv("PREFETCH_ENABLED", "0") == "1"
 PREFETCH_BYTES = int(os.getenv("PREFETCH_MB", "20")) * 1024 * 1024
 PREFETCH_DISK_MAX = int(float(os.getenv("PREFETCH_DISK_MAX_GB", "5")) * 1024 ** 3)
 # Сүүлд ашигласнаас хойш хэдэн минут хадгалах (sliding). Ашиглах бүрт дахин сунгагдана.
@@ -706,6 +883,8 @@ async def _prefetch_job(entry, channel_id, message_id, start, length):
 def telegram_prefetch_start(channel_id, message_id, start, length=PREFETCH_BYTES):
     """Background-д [start, start+length) хэсгийг диск рүү татаж эхлүүлнэ. Хүлээхгүй, давхардахгүй."""
     global _prefetch_reserved
+    if not PREFETCH_ENABLED:
+        return
     channel_id, message_id, start, length = int(channel_id), int(message_id), int(start), int(length)
     key = (channel_id, message_id, start)
     now = time.time()
@@ -765,6 +944,8 @@ def telegram_prefetch_get(channel_id, message_id, start, end):
     Олдвол (generator, шинэ_end) буцаана; үгүй бол None — дуудагч ердийн
     Telegram stream ашиглана. Файлыг response эхлэхээс өмнө нээнэ.
     """
+    if not PREFETCH_ENABLED:
+        return None
     channel_id, message_id = int(channel_id), int(message_id)
 
     # Зөвхөн start-ийг хамрах БОЛОМЖТОЙ entry-г авна: [e.start, e.start + reserved).

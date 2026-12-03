@@ -2313,6 +2313,12 @@ def upload_video():
     episode_raw = (request.form.get("episode_number") or "").strip()
     duration_raw = (request.form.get("duration") or "").strip()
     use_r2_cache = request.form.get("r2_cache") == "1"
+    use_disk_segment = request.form.get("disk_segment") == "1"
+    try:
+        seg_start_min = float(request.form.get("segment_start_min") or SEGMENT_START_SECONDS / 60)
+        seg_end_min = float(request.form.get("segment_end_min") or SEGMENT_END_SECONDS / 60)
+    except ValueError:
+        return jsonify({"ok": False, "error": "Segment минут буруу байна."}), 400
 
     if not title:
         return jsonify({"ok": False, "error": "Title заавал оруулна."}), 400
@@ -2354,6 +2360,19 @@ def upload_video():
             )
         else:
             print("[R2] skipped: checkbox унтраалттай")
+
+        # Checkbox сонгосон бол дундах хэсгийг (default 4–10 мин) local диск дээр хадгална
+        disk_segment = None
+        if use_disk_segment:
+            disk_segment = cache_video_segment_to_disk(
+                temp_path,
+                file_size,
+                duration,
+                telegram_result["channel_id"],
+                telegram_result["message_id"],
+                start_sec=seg_start_min * 60,
+                end_sec=seg_end_min * 60,
+            )
         cloudinary_screenshots = []
         screenshot = get_random_video_screenshot(temp_path, duration)
 
@@ -2394,6 +2413,7 @@ def upload_video():
             "duration": duration,
             "screenshot": cloudinary_screenshot,
             "r2_cache": r2_cache,
+            "disk_segment": disk_segment,
             "is_uploaded": True,
         }
 
@@ -3048,7 +3068,14 @@ def stream_video(video_id):
     # Head-ийн араас prefetch хийсэн хэсэг санах ойд байвал шууд түүнийг өгнө
     # (R2 → Telegram шилжилтийн гацалтыг арилгана).
     prefetched = None
-    if status == 206 and not r2_plan and video.get("r2_cache"):
+    prefetch_src = "PREFETCH"
+    # Upload үед local диск дээр хадгалсан хэсэг (default 4–10 мин) — байвал түүнээс
+    if status == 206 and not r2_plan and video.get("disk_segment"):
+        prefetched = disk_segment_get(video.get("disk_segment"), start, end)
+        if prefetched:
+            prefetched, end = prefetched
+            prefetch_src = "DISK SEGMENT"
+    if status == 206 and not r2_plan and not prefetched and video.get("r2_cache"):
         prefetched = telegram_prefetch_get(channel_id, message_id, start, end)
         if prefetched:
             prefetched, end = prefetched
@@ -3130,12 +3157,12 @@ def stream_video(video_id):
         if duration > 0:
             bps = file_size / duration
             print(
-                f"[STREAM PREFETCH] R2 head дууссан → prefetch-ээс уншиж байна | "
+                f"[STREAM {prefetch_src}] дискээс уншиж байна | "
                 f"bytes={start:,}-{end:,} ≈ {int(start / bps // 60)}:{start / bps % 60:04.1f}"
                 f" – {int(end / bps // 60)}:{end / bps % 60:04.1f}"
             )
         else:
-            print(f"[STREAM PREFETCH] R2 head дууссан → prefetch-ээс уншиж байна | bytes={start:,}-{end:,}")
+            print(f"[STREAM {prefetch_src}] дискээс уншиж байна | bytes={start:,}-{end:,}")
         return Response(
             stream_with_context(prefetched),
             status=status,
@@ -3989,7 +4016,7 @@ def admin_update_video(video_id):
 def admin_delete_video(video_id):
 
     query = get_video_query(video_id)
-    video = videos_collection.find_one(query, {"r2_cache": 1})
+    video = videos_collection.find_one(query, {"r2_cache": 1, "disk_segment": 1})
 
     if not video:
         return jsonify({
@@ -4008,6 +4035,7 @@ def admin_delete_video(video_id):
 
     # Mongo-оос устсаны дараа R2 cache-ийг цэвэрлэнэ (алдаа гарвал зөвхөн log)
     r2_delete_caches([video.get("r2_cache")])
+    disk_segment_delete([video.get("disk_segment")])
 
     return jsonify({
         "success": True,
@@ -4029,18 +4057,20 @@ def admin_delete_video(video_id):
 @admin_required
 def admin_delete_all_videos():
 
-    r2_caches = [
-        v.get("r2_cache")
-        for v in videos_collection.find(
-            {"r2_cache": {"$ne": None}}, {"r2_cache": 1}
-        )
-    ]
+    r2_caches, disk_segments = [], []
+    for v in videos_collection.find(
+        {"$or": [{"r2_cache": {"$ne": None}}, {"disk_segment": {"$ne": None}}]},
+        {"r2_cache": 1, "disk_segment": 1},
+    ):
+        r2_caches.append(v.get("r2_cache"))
+        disk_segments.append(v.get("disk_segment"))
 
     result = videos_collection.delete_many(
         {}
     )
 
     r2_delete_caches(r2_caches)
+    disk_segment_delete(disk_segments)
 
     return jsonify({
         "success": True,
