@@ -1895,6 +1895,132 @@ def user_watches():
                            page=page, pages=pages, q=q or "", uid=uid or "")
 
 
+def _video_lookup(video_ids):
+    """video_id (str) → {title, episode_number, anime_id}"""
+    oids = [ObjectId(v) for v in video_ids if ObjectId.is_valid(v)]
+    out = {}
+    if oids:
+        for v in videos_collection.find(
+            {"_id": {"$in": oids}},
+            {"title": 1, "episode_number": 1, "anime_id": 1},
+        ):
+            out[str(v["_id"])] = v
+    return out
+
+
+def _anime_lookup(anime_ids):
+    """anime_id (str) → anime doc (name, name_mn, image_url)"""
+    oids = [ObjectId(a) for a in anime_ids if a and ObjectId.is_valid(str(a))]
+    out = {}
+    if oids:
+        for a in anime_collection.find(
+            {"_id": {"$in": oids}},
+            {"name": 1, "name_mn": 1, "image_url": 1},
+        ):
+            out[str(a["_id"])] = a
+    return out
+
+
+@app.get("/admin/comments")
+@admin_required
+def admin_comments():
+    page = request.args.get("page", 1, type=int)
+    order = "asc" if request.args.get("order") == "asc" else "desc"
+    q = (request.args.get("q") or "").strip() or None
+    uid = (request.args.get("user_id") or "").strip() or None
+    per_page = 50
+
+    total, rows = list_all_comments(page, per_page, order, q, uid)
+
+    users = {}
+    user_ids = list({r["user_id"] for r in rows})
+    if user_ids:
+        for u in users_collection.find(
+            {"_id": {"$in": [_to_query_id(i) for i in user_ids]}},
+            {"nickname": 1, "phone": 1},
+        ):
+            users[str(u["_id"])] = u
+
+    videos = _video_lookup({r["video_id"] for r in rows})
+    animes = _anime_lookup({str(v.get("anime_id") or "") for v in videos.values()})
+
+    for r in rows:
+        u = users.get(r["user_id"], {})
+        r["nickname"] = u.get("nickname") or "—"
+        r["phone"] = u.get("phone") or ""
+        v = videos.get(r["video_id"], {})
+        a = animes.get(str(v.get("anime_id") or ""), {})
+        r["video_title"] = v.get("title") or "—"
+        r["episode_number"] = v.get("episode_number")
+        r["anime_name"] = a.get("name_mn") or a.get("name") or ""
+        r["created_at"] = r["created_at"] + timedelta(hours=8)   # Улаанбаатар
+
+    pages = max(1, (total + per_page - 1) // per_page)
+    return render_template("admin_comments.html", rows=rows, total=total, page=page,
+                           pages=pages, order=order, q=q or "", uid=uid or "")
+
+
+@app.post("/api/admin/comments/<int:comment_id>/delete")
+@admin_required
+def admin_comment_delete(comment_id):
+    if not soft_delete_comment(comment_id):
+        return jsonify({"ok": False, "error": "Comment олдсонгүй."}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/admin/anime-ratings")
+@admin_required
+def admin_anime_ratings():
+    sort = request.args.get("sort", "episode")
+    if sort not in ("episode", "translation", "count", "name"):
+        sort = "episode"
+
+    stats = video_rating_stats()
+    videos = _video_lookup({s["video_id"] for s in stats})
+
+    per_anime = {}
+    for s in stats:
+        v = videos.get(s["video_id"])
+        if not v or not v.get("anime_id"):
+            continue
+        aid = str(v["anime_id"])
+        agg = per_anime.setdefault(aid, {
+            "anime_id": aid, "ep_sum": 0, "ep_cnt": 0, "tr_sum": 0, "tr_cnt": 0,
+            "videos": 0, "last_at": None,
+        })
+        agg["ep_sum"] += int(s["ep_sum"] or 0)
+        agg["ep_cnt"] += int(s["ep_cnt"] or 0)
+        agg["tr_sum"] += int(s["tr_sum"] or 0)
+        agg["tr_cnt"] += int(s["tr_cnt"] or 0)
+        agg["videos"] += 1
+        if s["last_at"] and (agg["last_at"] is None or s["last_at"] > agg["last_at"]):
+            agg["last_at"] = s["last_at"]
+
+    animes = _anime_lookup(per_anime.keys())
+    rows = []
+    for aid, agg in per_anime.items():
+        a = animes.get(aid, {})
+        agg["name"] = a.get("name") or "(устсан анимэ)"
+        agg["name_mn"] = a.get("name_mn") or ""
+        agg["image_url"] = a.get("image_url") or ""
+        agg["ep_avg"] = round(agg["ep_sum"] / agg["ep_cnt"], 2) if agg["ep_cnt"] else None
+        agg["tr_avg"] = round(agg["tr_sum"] / agg["tr_cnt"], 2) if agg["tr_cnt"] else None
+        if agg["last_at"]:
+            agg["last_at"] = agg["last_at"] + timedelta(hours=8)
+        rows.append(agg)
+
+    if sort == "name":
+        rows.sort(key=lambda r: r["name"].lower())
+    elif sort == "count":
+        rows.sort(key=lambda r: r["ep_cnt"] + r["tr_cnt"], reverse=True)
+    elif sort == "translation":
+        rows.sort(key=lambda r: (r["tr_avg"] or 0, r["tr_cnt"]), reverse=True)
+    else:
+        rows.sort(key=lambda r: (r["ep_avg"] or 0, r["ep_cnt"]), reverse=True)
+
+    return render_template("admin_anime_ratings.html", rows=rows, sort=sort)
+
+
 CLEAR_ENDPOINTS = {"home", "anime_detail"}   # өөрийн route-уудын функцийн нэрээр солино
 
 @app.before_request

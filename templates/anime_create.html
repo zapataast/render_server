@@ -212,6 +212,11 @@
                                 outline-none
                             "
                         >
+                        <div id="copy-suggest" class="hidden mt-3 border border-amber-200 bg-amber-50 rounded-xl p-3 text-sm">
+                            <p class="font-semibold text-amber-800 mb-2">Ижил нэртэй анимэ олдлоо — мэдээллийг нь хуулах уу?</p>
+                            <div id="copy-suggest-list" class="flex flex-col gap-2"></div>
+                            <p id="copy-suggest-done" class="hidden mt-2 text-green-700"></p>
+                        </div>
                     </div>
                     <div class="md:col-span-2">
                         <label for="name-mn" class="block text-sm font-semibold mb-2">Монгол нэр</label>
@@ -750,6 +755,103 @@ function renderRelatedAnime() {
     document.getElementById('related-count').textContent = `${selectedRelatedIds.size} анимэ сонгосон`;
 }
 relatedSearch.addEventListener('input', renderRelatedAnime);
+
+// ========================================================
+// ӨМНӨХ ИЖИЛ НЭРТЭЙ АНИМЭГААС МЭДЭЭЛЭЛ ХУУЛАХ
+// ========================================================
+const nameInput = document.getElementById('name');
+const copySuggest = document.getElementById('copy-suggest');
+const copySuggestList = document.getElementById('copy-suggest-list');
+const copySuggestDone = document.getElementById('copy-suggest-done');
+
+// "Solo Leveling Season 2", "Solo Leveling: Arise", "Solo Leveling 2nd Season" → "solo leveling"
+function baseAnimeTitle(value) {
+    return String(value || '')
+        .toLocaleLowerCase()
+        .split(/[:：\-–—|(\[]/)[0]
+        .replace(/\b(season|part|cour|s)\s*\d+\b/g, ' ')
+        .replace(/\b\d+(st|nd|rd|th)\s+(season|part|cour)\b/g, ' ')
+        .replace(/\b(the\s+)?(movie|final\s+season|ova|ona|special)\b/g, ' ')
+        .replace(/\b(ii|iii|iv|v|vi)\b/g, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+\d+\s*$/, '')
+        .trim();
+}
+
+function findSimilarAnime(name) {
+    const base = baseAnimeTitle(name);
+    if (base.length < 3) return [];
+    return animeCache.filter(anime => {
+        const other = baseAnimeTitle(anime.name);
+        if (!other) return false;
+        return other === base ||
+            (other.length >= 3 && (base.startsWith(other + ' ') || other.startsWith(base + ' ')));
+    }).slice(0, 5);
+}
+
+function copyFromAnime(source) {
+    document.getElementById('name-mn').value = source.name_mn || '';
+    document.getElementById('anime-type').value = source.anime_type || 'tv';
+    document.getElementById('country').value = source.country || 'japan';
+    document.getElementById('price-type').value = source.price_type || 'free';
+    document.getElementById('age-rating').value = source.age_rating || 'all';
+    document.getElementById('studios').value = source.studios || '';
+    document.getElementById('producers').value = source.producers || '';
+    document.getElementById('broadcast').value = source.broadcast || '';
+    document.getElementById('licensors').value = source.licensors || '';
+    document.getElementById('description').value = source.description || '';
+
+    const genreIds = new Set((source.genre_ids || []).map(String));
+    document.querySelectorAll('.genre-checkbox').forEach(checkbox => {
+        checkbox.checked = genreIds.has(checkbox.value);
+    });
+
+    // Эх анимэ өөрөө болон түүний холбоотой анимэнууд
+    selectedRelatedIds = new Set([
+        String(source.id),
+        ...(source.related_anime_ids || []).map(String),
+    ]);
+    renderRelatedAnime();
+
+    copySuggestDone.textContent = `"${source.name}"-аас мэдээллийг хууллаа.`;
+    copySuggestDone.classList.remove('hidden');
+}
+
+function updateCopySuggest() {
+    // Засах горимд санал болгохгүй
+    if (animeIdInput.value) {
+        copySuggest.classList.add('hidden');
+        return;
+    }
+    const matches = findSimilarAnime(nameInput.value);
+    copySuggestList.replaceChildren();
+    copySuggestDone.classList.add('hidden');
+    if (!matches.length) {
+        copySuggest.classList.add('hidden');
+        return;
+    }
+    for (const anime of matches) {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-3';
+        const title = document.createElement('span');
+        title.className = 'truncate';
+        title.textContent = anime.name + (anime.name_mn ? ` — ${anime.name_mn}` : '');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'shrink-0 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg';
+        button.textContent = 'Хуулах';
+        button.addEventListener('click', () => copyFromAnime(anime));
+        row.append(title, button);
+        copySuggestList.append(row);
+    }
+    copySuggest.classList.remove('hidden');
+}
+
+let copySuggestTimer = null;
+nameInput.addEventListener('input', () => {
+    clearTimeout(copySuggestTimer);
+    copySuggestTimer = setTimeout(updateCopySuggest, 250);
+});
 // ========================================================
 // DRAG & DROP
 // ========================================================
@@ -1240,6 +1342,7 @@ function editAnime(id) {
     );
     animeIdInput.value =
         anime.id;
+    copySuggest.classList.add('hidden');
     renderRelatedAnime();
     document.getElementById(
         'name'
@@ -1358,6 +1461,7 @@ async function deleteAnime(
 function resetForm() {
     form.reset();
     animeIdInput.value = '';
+    copySuggest.classList.add('hidden');
     selectedRelatedIds.clear();
     relatedSearch.value = '';
     renderRelatedAnime();

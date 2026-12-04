@@ -225,6 +225,75 @@ def count_comments(video_id: str) -> int:
         return total
     finally:
         conn.close()
+def list_all_comments(page: int = 1, per_page: int = 50, order: str = "desc",
+                      q: str | None = None, user_id: str | None = None):
+    """Admin: бүх видеоны comment-уудыг огноогоор эрэмбэлж авна."""
+    page = max(1, int(page))
+    per_page = max(1, min(int(per_page), 200))
+    direction = "ASC" if order == "asc" else "DESC"   # whitelist
+
+    where = ["is_deleted = 0"]
+    params: list = []
+    if q:
+        where.append("comment LIKE %s")
+        params.append(f"%{q}%")
+    if user_id:
+        where.append("user_id = %s")
+        params.append(str(user_id))
+    where_sql = " AND ".join(where)
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute(f"SELECT COUNT(*) AS n FROM comments WHERE {where_sql}", params)
+        total = cur.fetchone()["n"]
+        cur.execute(
+            f"""SELECT id, user_id, video_id, comment, created_at
+                FROM comments WHERE {where_sql}
+                ORDER BY created_at {direction}, id {direction}
+                LIMIT %s OFFSET %s""",
+            params + [per_page, (page - 1) * per_page],
+        )
+        rows = cur.fetchall()
+        cur.close()
+    finally:
+        conn.close()
+    return total, rows
+
+
+def soft_delete_comment(comment_id: int) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE comments SET is_deleted = 1 WHERE id = %s", (int(comment_id),))
+        ok = cur.rowcount > 0
+        cur.close()
+        return ok
+    finally:
+        conn.close()
+
+
+def video_rating_stats() -> list[dict]:
+    """Видео бүрийн үнэлгээний нийлбэр (anime-аар нэгтгэхэд ашиглана)."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("""
+            SELECT video_id,
+                   SUM(episode_score)       AS ep_sum, COUNT(episode_score)     AS ep_cnt,
+                   SUM(translation_score)   AS tr_sum, COUNT(translation_score) AS tr_cnt,
+                   COUNT(DISTINCT user_id)  AS users,
+                   MAX(updated_at)          AS last_at
+            FROM video_ratings
+            GROUP BY video_id
+        """)
+        rows = cur.fetchall()
+        cur.close()
+    finally:
+        conn.close()
+    return rows
+
+
 def check_invoice_paylink(inv_id='inv_mw7mxyy2404052'):
     import requests
 

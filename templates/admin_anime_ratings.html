@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Анимэгийн үнэлгээ</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-6xl mx-auto px-4 py-8">
+
+    <div class="flex items-end justify-between mb-5">
+        <div>
+            <a href="/dashboard"
+               class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 mb-2 transition">
+                ← Dashboard руу буцах
+            </a>
+            <h1 class="text-2xl font-bold">Анимэгийн үнэлгээ</h1>
+            <p class="text-sm text-slate-500 mt-1">Ангиудад өгсөн үнэлгээг анимэ тус бүрээр нэгтгэв (1–5).</p>
+        </div>
+        <span class="text-sm text-slate-500">{{ rows|length }} анимэ</span>
+    </div>
+
+    {% macro sort_link(key, label) -%}
+        <a href="?sort={{ key }}" class="hover:text-indigo-600 {% if sort == key %}text-indigo-600 font-bold{% endif %}">
+            {{ label }}{% if sort == key %} {{ '↑' if key == 'name' else '↓' }}{% endif %}
+        </a>
+    {%- endmacro %}
+
+    {% macro stars(avg) -%}
+        {% if avg is none %}<span class="text-slate-300">—</span>{% else %}
+        <span class="text-amber-500">{% for i in range(1, 6) %}{{ '★' if avg >= i - 0.25 else '☆' }}{% endfor %}</span>
+        <b class="ml-1">{{ '%.2f'|format(avg) }}</b>{% endif %}
+    {%- endmacro %}
+
+    <div class="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+        <table class="w-full text-sm">
+            <thead class="bg-slate-100 text-slate-600 text-left">
+                <tr>
+                    <th class="px-4 py-3">#</th>
+                    <th class="px-4 py-3">{{ sort_link('name', 'Анимэ') }}</th>
+                    <th class="px-4 py-3 whitespace-nowrap">{{ sort_link('episode', 'Ангийн үнэлгээ') }}</th>
+                    <th class="px-4 py-3 whitespace-nowrap">{{ sort_link('translation', 'Орчуулгын үнэлгээ') }}</th>
+                    <th class="px-4 py-3 whitespace-nowrap">{{ sort_link('count', 'Үнэлгээний тоо') }}</th>
+                    <th class="px-4 py-3 whitespace-nowrap">Үнэлсэн анги</th>
+                    <th class="px-4 py-3 whitespace-nowrap">Сүүлд</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for r in rows %}
+                <tr class="border-t border-slate-100 hover:bg-slate-50">
+                    <td class="px-4 py-2 text-slate-400">{{ loop.index }}</td>
+                    <td class="px-4 py-2">
+                        <div class="flex items-center gap-3">
+                            {% if r.image_url %}
+                            <img src="{{ r.image_url }}" alt="" class="w-9 h-12 object-cover rounded-md bg-slate-100">
+                            {% else %}
+                            <div class="w-9 h-12 rounded-md bg-slate-100"></div>
+                            {% endif %}
+                            <div>
+                                <div class="font-semibold">{{ r.name }}</div>
+                                <div class="text-xs text-slate-500">{{ r.name_mn }}</div>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="px-4 py-2 whitespace-nowrap">{{ stars(r.ep_avg) }} <span class="text-xs text-slate-400">({{ r.ep_cnt }})</span></td>
+                    <td class="px-4 py-2 whitespace-nowrap">{{ stars(r.tr_avg) }} <span class="text-xs text-slate-400">({{ r.tr_cnt }})</span></td>
+                    <td class="px-4 py-2">{{ r.ep_cnt + r.tr_cnt }}</td>
+                    <td class="px-4 py-2">{{ r.videos }}</td>
+                    <td class="px-4 py-2 whitespace-nowrap text-slate-500">{{ r.last_at.strftime('%Y-%m-%d %H:%M') if r.last_at else '—' }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="px-4 py-10 text-center text-slate-400">Үнэлгээ алга</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+</body>
+</html>
