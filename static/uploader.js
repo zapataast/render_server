@@ -46,6 +46,43 @@ dropzone.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (
 fileInput.addEventListener('change', () => showFile(fileInput.files[0]));
 removeVideo.addEventListener('click', () => { fileInput.value = ''; showFile(null); });
 
+// Anime dropdown-ийг хайлтаар шүүнэ
+const animeSearch = document.getElementById('animeSearch');
+let animeList = [];
+const norm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+function renderAnimeOptions() {
+  const q = norm(animeSearch?.value);
+  const current = animeSelect.value;
+  const matches = q ? animeList.filter(a => norm(a.name).includes(q)) : animeList;
+  animeSelect.innerHTML = `<option value="">${q ? `${matches.length} илэрц — сонгох...` : 'Anime сонгох...'}</option>`;
+  matches.forEach(anime => {
+    const opt = document.createElement('option');
+    opt.value = anime.id;
+    opt.textContent = anime.name;
+    opt.dataset.name = anime.name;
+    animeSelect.appendChild(opt);
+  });
+  // Өмнө сонгосон anime шүүлтэд үлдсэн бол хадгална, ганц илэрц бол автоматаар сонгоно
+  if (current && matches.some(a => String(a.id) === current)) animeSelect.value = current;
+  else if (q && matches.length === 1) {
+    animeSelect.value = String(matches[0].id);
+    animeSelect.dispatchEvent(new Event('change'));
+  }
+}
+
+animeSearch?.addEventListener('input', renderAnimeOptions);
+animeSearch?.addEventListener('keydown', e => {
+  // Enter дарахад form submit хийхгүй, эхний илэрцийг сонгоно
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (animeSelect.options.length > 1 && !animeSelect.value) {
+      animeSelect.selectedIndex = 1;
+      animeSelect.dispatchEvent(new Event('change'));
+    }
+  }
+});
+
 async function loadAnime() {
   animeStatus.textContent = 'Anime жагсаалт ачаалж байна...';
   refreshAnime.disabled = true;
@@ -53,16 +90,9 @@ async function loadAnime() {
     const res = await fetch('/api/admin/anime');
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Anime API error');
-    const list = Array.isArray(data.results) ? data.results : [];
-    animeSelect.innerHTML = '<option value="">Anime сонгох...</option>';
-    list.forEach(anime => {
-      const opt = document.createElement('option');
-      opt.value = anime.id;
-      opt.textContent = anime.name;
-      opt.dataset.name = anime.name;
-      animeSelect.appendChild(opt);
-    });
-    animeStatus.textContent = `${list.length} Anime ачааллаа.`;
+    animeList = Array.isArray(data.results) ? data.results : [];
+    renderAnimeOptions();
+    animeStatus.textContent = `${animeList.length} Anime ачааллаа.`;
   } catch (err) {
     animeStatus.textContent = `Anime list: ${err.message}`;
   } finally { refreshAnime.disabled = false; }
@@ -129,7 +159,27 @@ function successResult(data) {
   else state.textContent = 'Telegram OK · Django save failed';
   document.getElementById('resultSuccess').classList.remove('hidden');
   playSuccessSound();
+  showStorageModal(data.storage);
 }
+
+// Upload дууссаны дараа R2 / диск дээр хэдэн MB хадгалсныг popup-аар харуулна
+const storageModal = document.getElementById('storageModal');
+const toMB = b => `${(Number(b || 0) / 1024 / 1024).toFixed(1)} MB`;
+function showStorageModal(s) {
+  if (!s || !storageModal) return;
+  const set = (id, text) => { document.getElementById(id).textContent = text; };
+  set('stFile', toMB(s.file_bytes));
+  set('stR2', !s.r2_requested ? 'Сонгоогүй' : (s.r2_bytes > 0 ? toMB(s.r2_bytes) : 'Хадгалж чадсангүй'));
+  set('stDisk', !s.disk_requested ? 'Сонгоогүй' : (s.disk_bytes > 0 ? toMB(s.disk_bytes) : 'Хадгалж чадсангүй'));
+  set('stDiskTotal', toMB(s.segment_dir_bytes));
+  set('stDiskFile', s.disk_file ? `Файл: ${s.disk_file}` : '');
+  storageModal.classList.remove('hidden');
+}
+function hideStorageModal() { storageModal?.classList.add('hidden'); }
+document.getElementById('storageModalClose')?.addEventListener('click', hideStorageModal);
+document.getElementById('storageModalOk')?.addEventListener('click', hideStorageModal);
+storageModal?.addEventListener('click', e => { if (e.target === storageModal) hideStorageModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideStorageModal(); });
 
 form.addEventListener('submit', e => {
   e.preventDefault();

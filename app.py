@@ -2554,11 +2554,37 @@ def upload_video():
         print("▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️▶️")
         
 
+        # Upload дууссаны дараа popup-д харуулах хадгалалтын хэмжээ
+        total_size = int(metadata["file_size"] or 0)
+        r2_bytes = 0
+        if r2_cache:
+            r2_bytes = int(r2_cache.get("head_bytes") or 0)
+            if r2_cache.get("tail_start") is not None:
+                r2_bytes += max(0, total_size - int(r2_cache["tail_start"]))
+        disk_bytes = 0
+        if disk_segment:
+            disk_bytes = int(disk_segment["end"]) - int(disk_segment["start"])
+        segment_dir_bytes = 0
+        try:
+            segment_dir_bytes = sum(p.stat().st_size for p in SEGMENT_DIR.glob("*.bin"))
+        except OSError:
+            pass
+        storage = {
+            "file_bytes": total_size,
+            "r2_requested": use_r2_cache,
+            "r2_bytes": r2_bytes,
+            "disk_requested": use_disk_segment,
+            "disk_bytes": disk_bytes,
+            "disk_file": (disk_segment or {}).get("file"),
+            "segment_dir_bytes": segment_dir_bytes,
+        }
+
         return jsonify({
             "ok": True,
             "message": "Telegram upload амжилттай.",
             "video": metadata,
             "django": djang,
+            "storage": storage,
         }), 201
 
     except Exception as exc:

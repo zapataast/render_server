@@ -31,6 +31,7 @@
         <div class="upload-grid">
           <div class="upload-field full">
             <label>Anime</label>
+            <input id="animeSearch" type="search" placeholder="Anime хайх (нэрээр)..." autocomplete="off" style="margin-bottom:8px;">
             <div class="anime-select-row">
               <select id="animeSelect" name="anime_id">
                 <option value="">Anime сонгох...</option>
@@ -146,5 +147,35 @@
     </aside>
   </div>
 </main>
-<script src="{{ url_for('static', filename='uploader.js') }}?v=2"></script>
+
+<!-- Upload дууссаны дараах хадгалалтын popup -->
+<div id="storageModal" class="storage-modal hidden" role="dialog" aria-modal="true" aria-labelledby="storageModalTitle">
+  <div class="storage-modal-box">
+    <div class="storage-modal-head">
+      <h3 id="storageModalTitle">Upload дууслаа · Хадгалалт</h3>
+      <button type="button" id="storageModalClose" class="storage-modal-x" aria-label="Хаах">×</button>
+    </div>
+    <div class="metadata-row"><span>Видеоны нийт хэмжээ</span><b id="stFile">—</b></div>
+    <div class="metadata-row"><span>Cloudflare R2 cache</span><b id="stR2">—</b></div>
+    <div class="metadata-row"><span>Local диск (.bin segment)</span><b id="stDisk">—</b></div>
+    <div class="metadata-row"><span>Segment хавтасны нийт</span><b id="stDiskTotal">—</b></div>
+    <small id="stDiskFile" class="storage-modal-note"></small>
+    <button type="button" id="storageModalOk" class="upload-submit"><span>OK</span></button>
+  </div>
+</div>
+<style>
+  .storage-modal{position:fixed;inset:0;background:rgba(15,23,42,.45);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:1000;padding:16px}
+  .storage-modal.hidden{display:none}
+  .storage-modal-box{background:#fff;color:#1f2937;border:1px solid #e5e7eb;border-radius:16px;padding:24px;width:100%;max-width:440px;box-shadow:0 24px 60px rgba(15,23,42,.25);font-family:Arial,sans-serif}
+  .storage-modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #eef0f3}
+  .storage-modal-head h3{margin:0;font-size:18px;color:#111827}
+  .storage-modal-x{background:#f3f4f6;border:0;color:#374151;width:32px;height:32px;border-radius:8px;font-size:20px;cursor:pointer;line-height:1}
+  .storage-modal-x:hover{background:#e5e7eb}
+  .storage-modal .metadata-row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid #f1f2f4}
+  .storage-modal .metadata-row span{color:#6b7280;font-size:14px}
+  .storage-modal .metadata-row b{color:#111827;font-size:15px}
+  .storage-modal-note{display:block;color:#6b7280;font-size:12px;margin:10px 0 16px;word-break:break-all}
+  .storage-modal .upload-submit{width:100%;justify-content:center}
+</style>
+<script src="{{ url_for('static', filename='uploader.js') }}?v=4"></script>
 {% endblock %}
