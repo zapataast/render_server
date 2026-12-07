@@ -157,6 +157,7 @@ BEHIND = 400         # секунд: буцаж үзэх зөвшөөрөл
 HEAD = 3 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
 STRIKE_LIMIT = 4
+VBR_SLACK = 0.5      # pos-ийн 50%-ийг нэмж хүлцэнэ (байт→секунд тооцооны VBR алдаа)
 STRIKES = {}         # token -> [цагууд]
 from collections import deque
 
@@ -3092,9 +3093,13 @@ def position_ok(user_id, start, file_size, duration):
         pos = p.get("pos", 0)
         if not p.get("paused", True):
             pos += time.time() - p.get("pos_at", time.time())
-        ok = pos - BEHIND <= req_sec <= pos + AHEAD
+        # Байт→секунд нь дундаж bitrate-аар тооцогддог тул VBR видеонд
+        # байрлал урагшлах тусам алдаа өсдөг — хүлцлийг pos-той пропорциональ болгоно.
+        slack = pos * VBR_SLACK
+        lo, hi = pos - BEHIND - slack, pos + AHEAD + slack
+        ok = lo <= req_sec <= hi
         print(f"[POS CHECK] try={i} req={req_sec:.1f}s pos={pos:.1f}s "
-              f"range=[{pos - BEHIND:.1f}, {pos + AHEAD:.1f}] ok={ok}")
+              f"range=[{lo:.1f}, {hi:.1f}] ok={ok}")
         if ok:
             return True
         time.sleep(0.5)
@@ -3172,6 +3177,9 @@ def stream_video(video_id):
                     "Cache-Control": "private, max-age=86400",
                 },
             )
+        # Range-гүй хүсэлтэд бүтэн видеог 200-аар өгөхгүй (IDM гэх мэт эхний
+        # хүсэлтээ Range-гүй явуулдаг) — bytes=0- гэж үзэж 206 + хэмжээний хязгаартай өгнө.
+        range_header = "bytes=0-"
 
     # =====================================================
     # RANGE
@@ -3241,7 +3249,10 @@ def stream_video(video_id):
 
    
     duration = float(video.get("duration") or 0)
-    if duration > 0 and HEAD < start < file_size - TAIL:
+    # R2 head-ээс өгч буй range-ийг байрлалаар шалгахгүй: resume хийх үед browser
+    # эхнээсээ buffer-лэсээр байхад pos аль хэдийн урагшилсан байдаг тул
+    # position_ok 3 сек гацаж, strike авдаг. R2 head нь Telegram зардалгүй.
+    if duration > 0 and HEAD < start < file_size - TAIL and not r2_plan:
         if not position_ok(user["_id"], start, file_size, duration):
             now = time.time()
             h = [t for t in STRIKES.get(tok, []) if now - t < 30] + [now]
