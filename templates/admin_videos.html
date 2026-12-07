@@ -220,6 +220,24 @@
 
         </div>
 
+
+        <!-- PAGINATION -->
+
+        <div
+            id="pager"
+            class="
+                flex
+                flex-wrap
+                items-center
+                justify-between
+                gap-3
+                mt-5
+            "
+        >
+            <span id="pageInfo" class="text-sm text-slate-500"></span>
+            <div id="pageButtons" class="flex flex-wrap items-center gap-1"></div>
+        </div>
+
     </div>
 
 
@@ -227,10 +245,94 @@
 
 let videos = [];
 
+const PER_PAGE = 100;
+let currentPage =
+    Math.max(1, parseInt(new URLSearchParams(location.search).get("page")) || 1);
+let totalPages = 1;
+let totalVideos = 0;
+
 
 /* =========================================================
    LOAD VIDEOS
 ========================================================= */
+
+function goToPage(page) {
+
+    page = Math.max(1, Math.min(page, totalPages));
+
+    if (page === currentPage) return;
+
+    currentPage = page;
+
+    // URL-д page хадгална (refresh хийхэд тухайн хуудсандаа үлдэнэ)
+    const url = new URL(location.href);
+    url.searchParams.set("page", currentPage);
+    history.replaceState(null, "", url);
+
+    loadVideos();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+
+function renderPager() {
+
+    const info = document.getElementById("pageInfo");
+    const box = document.getElementById("pageButtons");
+
+    const from = totalVideos ? (currentPage - 1) * PER_PAGE + 1 : 0;
+    const to = Math.min(currentPage * PER_PAGE, totalVideos);
+
+    info.textContent =
+        `${from}–${to} / ${totalVideos} видео · Хуудас ${currentPage} / ${totalPages}`;
+
+    if (totalPages <= 1) {
+        box.innerHTML = "";
+        return;
+    }
+
+    // 1 … (current-2 .. current+2) … last
+    const nums = new Set([1, totalPages]);
+    for (let p = currentPage - 2; p <= currentPage + 2; p++) {
+        if (p >= 1 && p <= totalPages) nums.add(p);
+    }
+    const sorted = [...nums].sort((a, b) => a - b);
+
+    const base =
+        "min-w-[38px] px-3 py-2 rounded-lg border text-sm font-semibold transition";
+    const normal =
+        "bg-white border-slate-200 text-slate-700 hover:bg-slate-100";
+    const active =
+        "bg-indigo-600 border-indigo-600 text-white";
+    const disabled =
+        "bg-white border-slate-200 text-slate-300 cursor-not-allowed";
+
+    let html = `
+        <button ${currentPage === 1 ? "disabled" : ""}
+            onclick="goToPage(${currentPage - 1})"
+            class="${base} ${currentPage === 1 ? disabled : normal}">‹ Өмнөх</button>
+    `;
+
+    let prev = 0;
+    sorted.forEach(p => {
+        if (p - prev > 1) {
+            html += `<span class="px-2 text-slate-400">…</span>`;
+        }
+        html += `
+            <button onclick="goToPage(${p})"
+                class="${base} ${p === currentPage ? active : normal}">${p}</button>
+        `;
+        prev = p;
+    });
+
+    html += `
+        <button ${currentPage === totalPages ? "disabled" : ""}
+            onclick="goToPage(${currentPage + 1})"
+            class="${base} ${currentPage === totalPages ? disabled : normal}">Дараах ›</button>
+    `;
+
+    box.innerHTML = html;
+}
+
 
 async function loadVideos() {
 
@@ -257,7 +359,7 @@ async function loadVideos() {
     try {
 
         const response = await fetch(
-            "/api/admin/videos"
+            `/api/admin/videos?page=${currentPage}&per_page=${PER_PAGE}`
         );
 
         const data =
@@ -273,7 +375,12 @@ async function loadVideos() {
         videos =
             data.videos || [];
 
+        totalVideos = data.total ?? videos.length;
+        totalPages = data.pages || 1;
+        currentPage = data.page || currentPage;
+
         renderVideos();
+        renderPager();
 
     } catch (error) {
 
@@ -316,7 +423,7 @@ function renderVideos() {
         );
 
     count.textContent =
-        videos.length;
+        totalVideos;
 
     if (!videos.length) {
 

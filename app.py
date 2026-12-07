@@ -4026,8 +4026,27 @@ def admin_videos_page():
 )
 def admin_get_videos():
 
+    # Хуудаслалт: ?page=1&per_page=100
+    try:
+        per_page = int(request.args.get("per_page", 100))
+    except (TypeError, ValueError):
+        per_page = 100
+    per_page = max(1, min(per_page, 500))
+
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+
+    total = videos_collection.count_documents({})
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = max(1, min(page, pages))
+
     videos = list(
-        videos_collection.find({}).sort("created_at", -1).limit(100)  # -1 = шинээс хуучин руу (descending)
+        videos_collection.find({})
+        .sort([("created_at", -1), ("_id", -1)])  # шинээс хуучин руу; _id нь тогтвортой дараалал өгнө
+        .skip((page - 1) * per_page)
+        .limit(per_page)
     )
 
     result = []
@@ -4084,6 +4103,10 @@ def admin_get_videos():
     return jsonify({
         "success": True,
         "videos": result,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "per_page": per_page,
     })
 
 
