@@ -3361,6 +3361,7 @@ def stream_video(video_id):
 TYPE_CHOICES = [
     ("tv", "TV"),
     ("movie", "Movie"),
+    ('series' , 'TV Series'),
     ("ova", "OVA"),
     ("ona", "ONA"),
     ("special", "Special"),
