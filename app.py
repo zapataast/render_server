@@ -2912,12 +2912,14 @@ def anime_detail(anime_id):
 
         anime["genres"] = genres
         paid_ids = get_paid_video_ids(user_id, videos)
+        user_is_admin = is_admin(get_current_user())
 
         for v in videos:
             price_type = v.get("price_type", "free")
-            is_paid = str(v["_id"]) in paid_ids     
+            is_paid = str(v["_id"]) in paid_ids
 
-            locked = price_type != "free" and not is_paid
+            # Admin бол түгжээгүй харагдана
+            locked = price_type != "free" and not is_paid and not user_is_admin
 
 
             video_list.append({
@@ -3139,7 +3141,8 @@ def stream_video(video_id):
     if not video:
         abort(404)
 
-    if video.get('price_type', 'free') != 'free':
+    # Admin хэрэглэгч төлбөргүй үзнэ
+    if video.get('price_type', 'free') != 'free' and not is_admin(user):
         # user_id / video_id нь зарим бичлэгт str, заримд ObjectId байдаг тул хоёуланг нь хайна.
         pur = purchases_collection.find_one({
             "user_id": {"$in": [str(user["_id"]), user["_id"]]},
