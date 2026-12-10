@@ -1961,6 +1961,72 @@ def admin_comments():
                            pages=pages, order=order, q=q or "", uid=uid or "")
 
 
+@app.get("/admin/purchases")
+@admin_required
+def admin_purchases():
+    page = request.args.get("page", 1, type=int)
+    status = (request.args.get("status") or "").strip()
+    uid = (request.args.get("user_id") or "").strip()
+    per_page = 50
+
+    query = {}
+    if status in ("paid", "pending"):
+        query["status"] = status
+    elif status:
+        query["status"] = {"$nin": ["paid", "pending"]}
+    if uid:
+        # user_id зарим бичлэгт str, заримд ObjectId
+        query["user_id"] = {"$in": list({uid, _to_query_id(uid)})}
+
+    total = purchases_collection.count_documents(query)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = max(1, min(page, pages))
+    rows = list(
+        purchases_collection.find(query)
+        .sort([("created_at", -1), ("_id", -1)])
+        .skip((page - 1) * per_page)
+        .limit(per_page)
+    )
+
+    # Нийт орлого (шүүлтээс үл хамааран paid)
+    agg = list(purchases_collection.aggregate([
+        {"$match": {"status": "paid"}},
+        {"$group": {"_id": None, "sum": {"$sum": "$amount"}, "n": {"$sum": 1}}},
+    ]))
+    paid_sum = agg[0]["sum"] if agg else 0
+    paid_count = agg[0]["n"] if agg else 0
+
+    users = {}
+    user_ids = list({str(r.get("user_id")) for r in rows if r.get("user_id")})
+    if user_ids:
+        for u in users_collection.find(
+            {"_id": {"$in": [_to_query_id(i) for i in user_ids]}},
+            {"nickname": 1, "phone": 1},
+        ):
+            users[str(u["_id"])] = u
+
+    videos = _video_lookup({str(r.get("video_id")) for r in rows if r.get("video_id")})
+    animes = _anime_lookup({str(v.get("anime_id") or "") for v in videos.values()})
+
+    for r in rows:
+        r["user_id"] = str(r.get("user_id") or "")
+        r["video_id"] = str(r.get("video_id") or "")
+        u = users.get(r["user_id"], {})
+        r["nickname"] = u.get("nickname") or "—"
+        r["phone"] = u.get("phone") or ""
+        v = videos.get(r["video_id"], {})
+        a = animes.get(str(v.get("anime_id") or ""), {})
+        r["video_title"] = v.get("title") or "—"
+        r["episode_number"] = v.get("episode_number")
+        r["anime_name"] = a.get("name_mn") or a.get("name") or ""
+        ca = r.get("created_at")
+        r["created_at"] = ca + timedelta(hours=8) if isinstance(ca, datetime) else None  # Улаанбаатар
+
+    return render_template("admin_purchases.html", rows=rows, total=total, page=page,
+                           pages=pages, status=status, uid=uid,
+                           paid_sum=paid_sum, paid_count=paid_count)
+
+
 @app.post("/api/admin/comments/<int:comment_id>/delete")
 @admin_required
 def admin_comment_delete(comment_id):

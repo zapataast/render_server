@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Худалдан авалт</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-6xl mx-auto px-4 py-8">
+
+    <div class="flex items-end justify-between mb-5">
+        <div>
+            <a href="/dashboard"
+               class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 mb-2 transition">
+                ← Dashboard руу буцах
+            </a>
+            <h1 class="text-2xl font-bold">Худалдан авалт</h1>
+        </div>
+        <span class="text-sm text-slate-500">Нийт: {{ total }}</span>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3 mb-5 max-w-md">
+        <div class="bg-white border border-slate-200 rounded-xl px-4 py-3">
+            <div class="text-xs text-slate-400">Төлөгдсөн</div>
+            <div class="text-lg font-bold">{{ paid_count }}</div>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-xl px-4 py-3">
+            <div class="text-xs text-slate-400">Нийт орлого</div>
+            <div class="text-lg font-bold">{{ "{:,}".format(paid_sum|int) }}₮</div>
+        </div>
+    </div>
+
+    <form method="get" class="flex flex-wrap gap-2 mb-5">
+        <input name="user_id" value="{{ uid }}" placeholder="User ID"
+               class="border border-slate-200 rounded-lg px-3 py-2 text-sm">
+        <select name="status" class="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+            <option value="" {% if not status %}selected{% endif %}>Бүх төлөв</option>
+            <option value="paid" {% if status == 'paid' %}selected{% endif %}>Төлөгдсөн</option>
+            <option value="pending" {% if status == 'pending' %}selected{% endif %}>Хүлээгдэж буй</option>
+            <option value="other" {% if status == 'other' %}selected{% endif %}>Бусад</option>
+        </select>
+        <button class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold">Шүүх</button>
+        {% if status or uid %}<a href="/admin/purchases" class="px-3 py-2 text-sm text-slate-500">Цэвэрлэх</a>{% endif %}
+    </form>
+
+    <div class="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+        <table class="w-full text-sm">
+            <thead class="bg-slate-100 text-slate-600 text-left">
+                <tr>
+                    <th class="px-4 py-3 whitespace-nowrap">Огноо</th>
+                    <th class="px-4 py-3">Хэрэглэгч</th>
+                    <th class="px-4 py-3">Анимэ / Анги</th>
+                    <th class="px-4 py-3 text-right">Дүн</th>
+                    <th class="px-4 py-3">Төлөв</th>
+                    <th class="px-4 py-3">Нэхэмжлэх</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for r in rows %}
+                <tr class="border-t border-slate-100 hover:bg-slate-50 align-top">
+                    <td class="px-4 py-2 whitespace-nowrap">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</td>
+                    <td class="px-4 py-2">
+                        <a class="text-indigo-600 hover:underline" href="?user_id={{ r.user_id|urlencode }}&status={{ status }}">{{ r.nickname }}</a>
+                        <div class="text-xs text-slate-400">{{ r.phone }}</div>
+                    </td>
+                    <td class="px-4 py-2">
+                        <div class="font-medium">{{ r.anime_name or '—' }}</div>
+                        <a class="text-xs text-slate-500 hover:text-indigo-600" href="/watch/{{ r.video_id }}" target="_blank">
+                            {% if r.episode_number is not none %}{{ r.episode_number }}-р анги · {% endif %}{{ r.video_title }}
+                        </a>
+                    </td>
+                    <td class="px-4 py-2 text-right whitespace-nowrap">{{ "{:,}".format((r.amount or 0)|int) }}₮</td>
+                    <td class="px-4 py-2">
+                        {% if r.status == 'paid' %}
+                            <span class="text-xs px-2 py-1 rounded-full bg-green-50 text-green-700">Төлөгдсөн</span>
+                        {% elif r.status == 'pending' %}
+                            <span class="text-xs px-2 py-1 rounded-full bg-amber-50 text-amber-700">Хүлээгдэж буй</span>
+                        {% else %}
+                            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-600">{{ r.status or '—' }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-4 py-2 text-xs text-slate-500">
+                        {{ r.msg or '' }}
+                        {% if r.payment_id %}<div class="text-slate-400">{{ r.payment_id }}</div>{% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="px-4 py-10 text-center text-slate-400">Худалдан авалт алга</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="flex items-center justify-center gap-3 mt-5 text-sm">
+        {% if page > 1 %}
+        <a class="px-3 py-1.5 rounded-lg border bg-white" href="?page={{ page-1 }}&status={{ status }}&user_id={{ uid|urlencode }}">← Өмнөх</a>
+        {% endif %}
+        <span class="text-slate-500">{{ page }} / {{ pages }}</span>
+        {% if page < pages %}
+        <a class="px-3 py-1.5 rounded-lg border bg-white" href="?page={{ page+1 }}&status={{ status }}&user_id={{ uid|urlencode }}">Дараах →</a>
+        {% endif %}
+    </div>
+</div>
+</body>
+</html>

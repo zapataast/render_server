@@ -613,7 +613,7 @@ SEGMENT_MAX_BYTES = int(os.getenv("SEGMENT_MAX_MB", "500")) * 1024 * 1024
 SEGMENT_READ_CHUNK = 256 * 1024
 # SEGMENT_DIR-ийн нийт дээд хэмжээ. Хэтрэх гэвэл хамгийн удаан ашиглаагүй
 # segment-ээс нь устгана (устгагдсан видео Telegram-аас тоглосоор байна).
-SEGMENT_DIR_MAX = int(float(os.getenv("SEGMENT_DIR_MAX_GB", "20")) * 1024 ** 3)
+SEGMENT_DIR_MAX = int(float(os.getenv("SEGMENT_DIR_MAX_GB", "40")) * 1024 ** 3)
 _segment_lock = threading.Lock()
 
 

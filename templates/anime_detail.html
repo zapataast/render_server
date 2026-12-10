@@ -442,6 +442,7 @@
 
                 // Backend төлбөрийг баталгаажуулсан.
                 // Одоо тухайн ангийг нээнэ.
+                window.showPageLoader?.();
                 window.location.href = "/watch/" + encodeURIComponent(data.video_id);
             } else {
                 setPaymentStatus("Төлбөр хүлээж байна...");
@@ -504,5 +505,6 @@ async function toggleFavorite(btn) {
 }
 </script>
 
+{% include "_page_loader.html" %}
 </body>
 </html>
