@@ -132,9 +132,19 @@
     <div>
         <div class="flex items-end justify-between mb-5">
             <h2 class="text-2xl font-bold">Ангиуд</h2>
-            <span class="text-sm text-slate-500">
-                {{ videos|length }} анги
-            </span>
+            <div class="flex items-center gap-3">
+                {% if is_admin_user %}
+                <!-- Admin: энгийн хэрэглэгч шиг (түгжээтэй) харах / буцах -->
+                {% if admin_view %}
+                <a href="?preview=user" class="text-xs px-3 py-1.5 rounded-lg border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/10">👁 Хэрэглэгчээр харах</a>
+                {% else %}
+                <a href="?" class="text-xs px-3 py-1.5 rounded-lg border border-amber-500/40 text-amber-300 hover:bg-amber-500/10">← Admin харагдац</a>
+                {% endif %}
+                {% endif %}
+                <span class="text-sm text-slate-500">
+                    {{ videos|length }} анги
+                </span>
+            </div>
         </div>
 
         {% if videos %}
@@ -147,6 +157,7 @@
             <button type="button"
                 data-video-id="{{ video.id }}"
                 data-video-title="{{ video.title or ('Анги ' ~ (video.episode_number or loop.index)) }}"
+                data-price="{{ video.price }}"
                 onclick="openPayModal(this)"
                 class="relative w-full text-left bg-slate-900 hover:bg-slate-800 border rounded-xl p-4 transition group border-amber-500/40 hover:border-amber-400">
             {% else %}
@@ -162,6 +173,11 @@
                 {% elif video.price_type != 'free' and video.is_paid %}
                 <span class="absolute top-2 right-2 text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
                     ✓ Авсан
+                </span>
+                {% elif video.price_type != 'free' and admin_view %}
+                <!-- Admin: төлбөргүй нээгдэнэ, гэхдээ төлбөртэй гэдэг нь харагдана -->
+                <span class="absolute top-2 right-2 text-[10px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full">
+                    🔓 {{ video.price_type|upper }}
                 </span>
                 {% endif %}
 
@@ -212,7 +228,7 @@
         <!-- HEADER -->
         <div class="flex items-start justify-between gap-4 mb-2">
             <h3 id="payModalHeading" class="text-xl font-bold text-white">
-                Төлбөрийн хэлбэр (30 хоног түрээслэх)
+                Төлбөрийн хэлбэр{% if rental_days %} ({{ rental_days }} хоног түрээслэх){% endif %}
             </h3>
 
             <button type="button" onclick="closePayModal()"
@@ -298,7 +314,9 @@
 
     function openPayModal(button) {
         selectedVideoId = button.dataset.videoId;
-        payModalTitle.textContent = button.dataset.videoTitle || "(30 хоног түрээслэх)";
+        const price = Number(button.dataset.price || 0);
+        payModalTitle.textContent = (button.dataset.videoTitle || "") +
+            (price > 0 ? ` · ${price.toLocaleString("en-US")}₮` : "");
 
         payModal.classList.remove("hidden");
         payModal.classList.add("flex");
@@ -346,10 +364,20 @@
                 }
             );
 
-            const data = await response.json();
+            // Сервер JSON биш хариу өгсөн ч ойлгомжтой алдаа харуулна
+            const data = await response.json().catch(() => ({}));
 
             if (!response.ok) {
                 throw new Error(data.error || "Invoice үүсгэхэд алдаа гарлаа.");
+            }
+
+            // Аль хэдийн төлсөн анги — шууд үзэх хуудас руу
+            if (data.status === "paid") {
+                if (newTab && !newTab.closed) newTab.close();
+                setPaymentStatus("Энэ анги аль хэдийн төлөгдсөн байна.", false);
+                window.showPageLoader?.();
+                window.location.href = "/watch/" + encodeURIComponent(data.video_id);
+                return;
             }
 
             currentPaymentId = data.payment_id;
@@ -424,8 +452,7 @@
                 }
             );
 
-            const data = await response.json();
-            console.log(">>>>>>> ", data)
+            const data = await response.json().catch(() => ({}));
 
             if (!response.ok) {
                 throw new Error(data.error || "Төлбөр шалгахад алдаа гарлаа.");
