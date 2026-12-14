@@ -404,6 +404,13 @@
             // Сервер JSON биш хариу өгсөн ч ойлгомжтой алдаа харуулна
             const data = await response.json().catch(() => ({}));
 
+            // Нэвтрээгүй бол login руу
+            if (response.status === 401) {
+                if (newTab && !newTab.closed) newTab.close();
+                window.location.href = "/login?next=" + encodeURIComponent(location.pathname);
+                return;
+            }
+
             if (!response.ok) {
                 throw new Error(data.error || "Invoice үүсгэхэд алдаа гарлаа.");
             }

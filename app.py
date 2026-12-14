@@ -186,7 +186,23 @@ REQS = {}            # token -> deque(цагууд)
 REQS_LOCK = threading.Lock()
 
 RATE_OK, RATE_SLOW, RATE_REVOKE = 0, 1, 2
+from flask import Response
 
+
+@app.route("/robots.txt")
+def robots():
+    return Response(
+        """User-agent: *
+Allow: /
+
+Disallow: /admin/
+Disallow: /api/
+Disallow: /payment/
+
+Sitemap: https://nirgee.tech/sitemap.xml
+""",
+        mimetype="text/plain"
+    )
 def check_rate(token):
     """
     RATE_OK     = зөвшөөрнө
@@ -3161,99 +3177,96 @@ def create_home_comment():
 
 @app.route("/anime/<anime_id>")
 def anime_detail(anime_id):
-    
-    if get_current_user():   
-        user_id = get_current_user().get('_id')
-        if not ObjectId.is_valid(anime_id):
-            abort(404)
+    # Нэвтрээгүй хэрэглэгч (болон Googlebot) ч харж болно — SEO-д индекслэгдэнэ.
+    # Үзэх (/watch) болон төлбөр (/payment) л нэвтрэлт шаардана.
+    current = get_current_user()
+    user_id = current.get('_id') if current else None
+    if not ObjectId.is_valid(anime_id):
+        abort(404)
 
-        anime_object_id = ObjectId(anime_id)
+    anime_object_id = ObjectId(anime_id)
 
-        anime = anime_collection.find_one({
-            "_id": anime_object_id,
-            "active": True,
-        })
+    anime = anime_collection.find_one({
+        "_id": anime_object_id,
+        "active": True,
+    })
 
-        if not anime:
-            abort(404)
+    if not anime:
+        abort(404)
 
-        anime["id"] = str(anime["_id"])
+    anime["id"] = str(anime["_id"])
 
-        videos = list(
-            videos_collection.find(
+    videos = list(
+        videos_collection.find(
+            {
+                "anime_id": anime_object_id,
+            
+            }
+        ).sort(
+            "episode_number",
+            1
+        )
+    )
+    genre_ids = anime.get(
+        "genre_ids",
+        []
+    )
+    video_list = []
+    genres = []
+
+    if genre_ids:
+
+        genres = list(
+            genres_collection.find(
                 {
-                    "anime_id": anime_object_id,
-                
+                    "_id": {
+                        "$in": genre_ids
+                    }
                 }
             ).sort(
-                "episode_number",
+                "name",
                 1
             )
         )
-        genre_ids = anime.get(
-            "genre_ids",
-            []
-        )
-        video_list = []
-        genres = []
 
-        if genre_ids:
-
-            genres = list(
-                genres_collection.find(
-                    {
-                        "_id": {
-                            "$in": genre_ids
-                        }
-                    }
-                ).sort(
-                    "name",
-                    1
-                )
+        for genre in genres:
+            genre["id"] = str(
+                genre["_id"]
             )
 
-            for genre in genres:
-                genre["id"] = str(
-                    genre["_id"]
-                )
+
+    anime["genres"] = genres
+    paid_ids = get_paid_video_ids(user_id, videos)
+    # ?preview=user — admin энгийн хэрэглэгчийн харагдацаар (түгжээ, төлбөрийн цонх) шалгана
+    user_is_admin = is_admin(current) and request.args.get("preview") != "user"
+
+    for v in videos:
+        price_type = v.get("price_type", "free")
+        is_paid = str(v["_id"]) in paid_ids
+
+        # Admin бол түгжээгүй харагдана
+        locked = price_type != "free" and not is_paid and not user_is_admin
 
 
-        anime["genres"] = genres
-        paid_ids = get_paid_video_ids(user_id, videos)
-        # ?preview=user — admin энгийн хэрэглэгчийн харагдацаар (түгжээ, төлбөрийн цонх) шалгана
-        user_is_admin = is_admin(get_current_user()) and request.args.get("preview") != "user"
-
-        for v in videos:
-            price_type = v.get("price_type", "free")
-            is_paid = str(v["_id"]) in paid_ids
-
-            # Admin бол түгжээгүй харагдана
-            locked = price_type != "free" and not is_paid and not user_is_admin
-
-
-            video_list.append({
-                "id": str(v["_id"]),
-                "title": v.get("title", ""),
-                "episode_number": v.get("episode_number", ""),
-                "price_type": price_type,
-                "price": video_price(v),
-                "is_paid": is_paid,
-                "locked": locked,
-            })
-        fav = is_favorite(user_id, anime["id"]) if user_id else False
-        return render_template(
-            "anime_detail.html",
-            anime=anime,
-            is_favorite=fav,
-            videos=video_list,
-            rental_days=RENTAL_DAYS,
-            admin_view=user_is_admin,
-            is_admin_user=is_admin(get_current_user()),
-        )
-    else:
-        return render_template(
-            "login.html"
-        )
+        video_list.append({
+            "id": str(v["_id"]),
+            "title": v.get("title", ""),
+            "episode_number": v.get("episode_number", ""),
+            "price_type": price_type,
+            "price": video_price(v),
+            "is_paid": is_paid,
+            "locked": locked,
+        })
+    fav = is_favorite(user_id, anime["id"]) if user_id else False
+    return render_template(
+        "anime_detail.html",
+        anime=anime,
+        is_favorite=fav,
+        videos=video_list,
+        rental_days=RENTAL_DAYS,
+        admin_view=user_is_admin,
+        is_admin_user=is_admin(current),
+    )
 @app.post("/payment/create/<video_id>")
 def payment(video_id):
     # Бүх хариу JSON — browser талын fetch() үргэлж уншиж чадна
