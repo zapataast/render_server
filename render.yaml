@@ -15,6 +15,10 @@ services:
         sync: false
       - key: ADMIN_PHONES
         value: "85963616"
+      - key: TEST_LOGIN_PHONE
+        value: "87654321"
+      - key: TEST_LOGIN_PIN
+        sync: false
       - key: TELEGRAM_API_ID
         sync: false
       - key: TELEGRAM_API_HASH

@@ -62,6 +62,8 @@ app.config["SESSION_MONGODB_COLLECT"] = "flask_sessions"
 
 app.config["SESSION_PERMANENT"] = True
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=2)
+# Хүсэлт бүрт хугацааг сунгахгүй — нэвтэрснээс хойш 2 хоногт салгана (доорх hook)
+app.config["SESSION_REFRESH_EACH_REQUEST"] = False
 
 app.config["SECRET_KEY"] = os.getenv("FLASK_SECRET_KEY",'1234qwerasdfzxcvuiop')
 
@@ -72,6 +74,22 @@ app.config.update(
 )
 
 Session(app)
+
+
+@app.before_request
+def enforce_absolute_session_lifetime():
+    """Нэвтэрснээс хойш PERMANENT_SESSION_LIFETIME өнгөрвөл идэвхтэй байсан ч салгана."""
+    if not session.get("user_id"):
+        return
+    now = time.time()
+    login_at = session.get("login_at")
+    if not login_at:
+        # Бүх login session.clear() хийгээд user_id тавьдаг тул энэ нь нэвтэрсний дараах
+        # анхны хүсэлт (эсвэл энэ өөрчлөлтөөс өмнөх хуучин session — тэр мөчөөс тоолно)
+        session["login_at"] = now
+        return
+    if now - float(login_at) > app.permanent_session_lifetime.total_seconds():
+        session.clear()   # login_required / get_current_user нэвтрэх хуудас руу илгээнэ
 PROFILE_IMAGE_MAX_MB = 5
 AVATAR_DIR = os.path.join(app.static_folder, "avatars")
 _IMG_EXT = (".webp", ".png", ".jpg", ".jpeg")
@@ -454,7 +472,7 @@ def get_random_video_screenshot(video_path, duration):
     return None
 
 def admin_phones():
-    raw = os.getenv("ADMIN_PHONES", "85963616,88961331,85153547")
+    raw = os.getenv("ADMIN_PHONES", "85963616")
     values = set()
     for item in raw.split(","):
         phone = normalize_phone(item.strip())
@@ -1027,7 +1045,32 @@ def register():
 
     return render_template("register.html")
 
+from flask import Response
+from xml.etree.ElementTree import Element, SubElement, tostring
 
+BASE_URL = "https://nirgee.tech"
+
+@app.route("/sitemap.xml")
+def sitemap():
+    urls = [
+        "/",
+        "/anime/naruto",
+        "/movie/toy-story",
+        "/series/breaking-bad",
+    ]
+
+    root = Element("urlset", {
+        "xmlns": "http://www.sitemaps.org/schemas/sitemap/0.9"
+    })
+
+    for path in urls:
+        url = SubElement(root, "url")
+        SubElement(url, "loc").text = BASE_URL + path
+
+    return Response(
+        tostring(root, encoding="utf-8", xml_declaration=True),
+        mimetype="application/xml"
+    )
 @app.route("/login")
 def login():
 
@@ -1044,7 +1087,7 @@ def login():
 # ТЕСТ ЭРХ (PIN код) — TEST_LOGIN_PHONE, TEST_LOGIN_PIN env хоёулаа
 # тохируулагдсан үед л ажиллана. PIN-г кодонд бичихгүй.
 # ============================================================
-TEST_LOGIN_PHONE = normalize_phone(os.getenv("TEST_LOGIN_PHONE", ""))
+TEST_LOGIN_PHONE = normalize_phone(os.getenv("TEST_LOGIN_PHONE", "87654321"))
 TEST_LOGIN_PIN = os.getenv("TEST_LOGIN_PIN", "")
 PIN_MAX_FAILS = 5
 PIN_LOCK_SECONDS = 600
@@ -1094,6 +1137,7 @@ def auth_pin():
         session["user_name"] = user.get("nickname", "Anonymous")
         session["phone"] = phone
         session["authenticated"] = True
+        session["login_at"] = time.time()
         users_collection.update_one({"_id": user["_id"]}, {"$set": {"last_login_at": utcnow()}})
         return redirect(url_for("home"))
 
