@@ -1046,31 +1046,41 @@ def register():
     return render_template("register.html")
 
 from flask import Response
-from xml.etree.ElementTree import Element, SubElement, tostring
+from xml.etree.ElementTree import Element, SubElement, tostring, indent
 
-BASE_URL = "https://nirgee.tech"
 
 @app.route("/sitemap.xml")
 def sitemap():
-    urls = [
-        "/",
-        "/anime/naruto",
-        "/movie/toy-story",
-        "/series/breaking-bad",
-    ]
+    base_url = "https://nirgee.tech"
 
     root = Element("urlset", {
         "xmlns": "http://www.sitemaps.org/schemas/sitemap/0.9"
     })
 
-    for path in urls:
-        url = SubElement(root, "url")
-        SubElement(url, "loc").text = BASE_URL + path
+    # Нүүр хуудас
+    url = SubElement(root, "url")
+    SubElement(url, "loc").text = f"{base_url}/"
 
-    return Response(
-        tostring(root, encoding="utf-8", xml_declaration=True),
-        mimetype="application/xml"
+    # MongoDB доторх бүх контент
+    animes = anime_collection.find({}, {"_id": 1})
+
+    for anime in animes:
+        anime_id = str(anime["_id"])
+
+        url = SubElement(root, "url")
+        SubElement(url, "loc").text = (
+            f"{base_url}/anime/{anime_id}"
+        )
+
+    indent(root, space="    ")
+
+    xml = tostring(
+        root,
+        encoding="utf-8",
+        xml_declaration=True
     )
+
+    return Response(xml, mimetype="application/xml")
 @app.route("/login")
 def login():
 
@@ -1148,6 +1158,98 @@ def auth_pin():
     return redirect(url_for("setup_nickname"))
 
 
+# ============================================================
+# ADMIN НУУЦ ҮГ — ADMIN_PASSWORD_HASH env (werkzeug hash) тохируулсан бол
+# admin утас verify.mn-ийн оронд нууц үгээр нэвтэрнэ. Нууц үгийг өөрийг нь
+# хаана ч хадгалахгүй. Шинэ hash-ийг /admin/password дээр үүсгэнэ.
+# ============================================================
+ADMIN_PASSWORD_MIN = 6
+_pw_fails = {}   # ip -> (fail_count, locked_until)
+
+
+def admin_password_hash():
+    return (os.getenv("ADMIN_PASSWORD_HASH") or "").strip()
+
+
+def admin_password_user(phone):
+    """Admin утас бөгөөд ADMIN_PASSWORD_HASH тохируулсан бол user doc-ийг буцаана."""
+    if not phone or phone not in admin_phones() or not admin_password_hash():
+        return None
+    return users_collection.find_one({"phone": phone})
+
+
+@app.route("/auth/password", methods=["GET", "POST"])
+def auth_password():
+    phone = session.get("pw_phone")
+    user = admin_password_user(phone)
+    if not user:
+        return redirect(url_for("login"))
+
+    page = dict(phone=display_phone(phone), heading="Нууц үг", label="Нууц үг",
+                action=url_for("auth_password"))
+    if request.method == "GET":
+        return render_template("pin.html", **page)
+
+    ip = _pin_client_ip()
+    fails, locked_until = _pw_fails.get(ip, (0, 0))
+    if locked_until > time.time():
+        mins = int((locked_until - time.time()) // 60) + 1
+        return render_template("pin.html", **page,
+                               error=f"Олон удаа буруу оруулсан. {mins} минутын дараа дахин оролдоно уу.")
+
+    try:
+        ok = check_password_hash(admin_password_hash(), request.form.get("pin") or "")
+    except Exception:
+        ok = False   # env-ийн hash формат буруу
+    if not ok:
+        fails += 1
+        _pw_fails[ip] = (0, time.time() + PIN_LOCK_SECONDS) if fails >= PIN_MAX_FAILS else (fails, 0)
+        print(f"⚠️ Admin password буруу: phone={phone} ip={ip}")
+        return render_template("pin.html", **page, error="Нууц үг буруу байна.")
+
+    _pw_fails.pop(ip, None)
+    session.clear()
+    session.permanent = True
+    session["user_id"] = str(user["_id"])
+    session["user_name"] = user.get("nickname", "Anonymous")
+    session["phone"] = phone
+    session["authenticated"] = True
+    session["login_at"] = time.time()
+    users_collection.update_one({"_id": user["_id"]}, {"$set": {"last_login_at": utcnow()}})
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/admin/password", methods=["GET", "POST"])
+@admin_required
+def admin_password_page():
+    """Шинэ нууц үгийн hash үүсгэнэ — admin түүнийг ADMIN_PASSWORD_HASH env-д тавина."""
+    user = current_user()
+    current_hash = admin_password_hash()
+    ctx = dict(has_password=bool(current_hash), phone=display_phone(user.get("phone")))
+
+    if request.method == "GET":
+        return render_template("admin_password.html", **ctx)
+
+    current = request.form.get("current_password") or ""
+    new = request.form.get("new_password") or ""
+    confirm = request.form.get("confirm_password") or ""
+
+    if current_hash:
+        try:
+            ok = check_password_hash(current_hash, current)
+        except Exception:
+            ok = False
+        if not ok:
+            return render_template("admin_password.html", **ctx, error="Одоогийн нууц үг буруу байна.")
+    if len(new) < ADMIN_PASSWORD_MIN:
+        return render_template("admin_password.html", **ctx,
+                               error=f"Нууц үг хамгийн багадаа {ADMIN_PASSWORD_MIN} тэмдэгт байна.")
+    if new != confirm:
+        return render_template("admin_password.html", **ctx, error="Шинэ нууц үг таарахгүй байна.")
+
+    return render_template("admin_password.html", **ctx, new_hash=generate_password_hash(new))
+
+
 @app.route(
     "/auth/start",
     methods=["POST"],
@@ -1169,6 +1271,11 @@ def auth_start():
     if is_test_login_phone(phone):
         session["pin_phone"] = phone
         return redirect(url_for("auth_pin"))
+
+    # Admin нууц үг тохируулсан бол verify.mn-ийн оронд нууц үг асууна
+    if admin_password_user(phone):
+        session["pw_phone"] = phone
+        return redirect(url_for("auth_password"))
 
     # +97685963616 -> 85963616
     verify_phone = phone[4:]
@@ -1212,8 +1319,6 @@ def auth_start():
     verify_session_id = result.get(
         "sessionId"
     )
-    if str(phone) in admin_phones():
-        verify_session_id = '98590f15-ffdb-4c7f-bf8b-ae3478938785'
     if not verify_session_id:
 
         return render_template(
@@ -1449,62 +1554,12 @@ def auth_status(pending_id):
         ), 400
 
     try:
-
-    # ====================================================
-    # NORMALIZE PHONE
-        # ====================================================
-
-        phone = str(
-            pending.get("phone") or ""
-        ).strip()
-
-
-        # admin_phones() дотор int/string аль нь байсан
-        # адилхан string болгож шалгана
-        admin_phone_list = [
-            str(p).strip()
-            for p in admin_phones()
-        ]
-
-        print(
-            "AUTH STATUS PHONE >>>",
-            phone,
+        # Admin дугаарт verify.mn-ийг алгасдаг байсан bypass-ыг устгасан —
+        # admin нь /admin/password-оор тохируулсан нууц үгээр нэвтэрнэ.
+        result = verify_msg_log(
+            verify_session_id,
+            verify_url,
         )
-
-        print(
-            "ADMIN PHONES >>>",
-            admin_phone_list,
-        )
-
-        # ====================================================
-        # ADMIN TEST LOGIN
-        # ====================================================
-
-        if phone in admin_phone_list:
-
-            print(
-                "ADMIN TEST VERIFY >>>",
-                phone,
-            )
-
-            result = {
-                "sessionId": verify_session_id,
-                "sessionStatus": "VERIFIED",
-                "callbackStatus": "SENT",
-                "verifiedAt": utcnow().isoformat(),
-                "expiresAt": None,
-            }
-
-        # ====================================================
-        # REAL VERIFY.MN
-        # ====================================================
-
-        else:
-
-            result = verify_msg_log(
-                verify_session_id,
-                verify_url,
-            )
 
         print(
             "VERIFY STATUS >>>>>>>>>>>>>>",

@@ -1112,6 +1112,14 @@ Dashboard
                     <p>Ангийн болон орчуулгын дундаж үнэлгээг анимэ тус бүрээр харах.</p>
                 </a>
 
+                <!-- ADMIN PASSWORD -->
+                <a href="{{ url_for('admin_password_page') }}" class="admin-card">
+                    <span class="admin-arrow">→</span>
+                    <div class="admin-icon icon-file">🔑</div>
+                    <h3>Admin нууц үг</h3>
+                    <p>Admin нууц үгийн шинэ hash үүсгэх (ADMIN_PASSWORD_HASH env).</p>
+                </a>
+
                 <!-- PURCHASES -->
                 <a href="{{ url_for('admin_purchases') }}" class="admin-card">
                     <span class="admin-arrow">→</span>

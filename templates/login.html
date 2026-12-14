@@ -2,231 +2,166 @@
 <html lang="mn">
 <head>
     <meta charset="UTF-8">
-
-    <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1.0"
-    >
-
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Нэвтрэх</title>
 
     <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: "Nunito", ui-sans-serif, system-ui, sans-serif; }
+
+        /* Зураг дээрх зөөлөн хөдөлгөөн */
+        @keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-8px) } }
+        @keyframes twinkle { 0%,100% { opacity: 1; transform: scale(1) } 50% { opacity: .4; transform: scale(.8) } }
+        @keyframes spin-slow { to { transform: rotate(360deg) } }
+        .float { animation: float 3.2s ease-in-out infinite; }
+        .twinkle { animation: twinkle 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+        .twinkle.d2 { animation-delay: 1.2s; }
+        .sun-rays { animation: spin-slow 18s linear infinite; transform-box: fill-box; transform-origin: center; }
+
+        /* Товчны "доод сүүдэр" — дарахад доошилно */
+        .btn-3d { box-shadow: 0 5px 0 #9a2a12; transition: transform .1s, box-shadow .1s, background-color .2s; }
+        .btn-3d:hover { background-color: #c2391a; }
+        .btn-3d:active { transform: translateY(4px); box-shadow: 0 1px 0 #9a2a12; }
+    </style>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
 </head>
 
-<body
-    class="
-        min-h-screen
-        bg-slate-50
-        flex
-        items-center
-        justify-center
-        px-4
-    "
->
+<body class="min-h-screen bg-[#dff3e6] flex items-center justify-center px-4 py-10 relative overflow-hidden">
 
-<div
-    class="
-        w-full
-        max-w-md
-        bg-white
-        rounded-3xl
-        shadow-xl
-        shadow-slate-200/60
-        border
-        border-slate-100
-        p-8
-    "
->
+<!-- Чимэглэлийн дугуйнууд -->
+<div class="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full bg-[#c9d6ff]"></div>
+<div class="pointer-events-none absolute -bottom-28 -left-24 w-80 h-80 rounded-full bg-[#ffe18f]"></div>
 
-    <div class="text-center mb-8">
+<div class="relative w-full max-w-4xl grid md:grid-cols-2 rounded-[32px] overflow-hidden bg-white shadow-[0_30px_60px_-20px_rgba(20,80,50,.25)]">
 
-        <div
-            class="
-                mx-auto
-                w-14
-                h-14
-                rounded-2xl
-                bg-indigo-600
-                flex
-                items-center
-                justify-center
-                text-white
-                text-2xl
-                font-bold
-                mb-4
-            "
-        >
-            A
+    <!-- ЗҮҮН ТАЛ: зураг -->
+    <div class="hidden md:flex flex-col items-center justify-center bg-[#ffe5d9] px-10 py-14">
+
+        <svg class="float" width="260" height="250" viewBox="0 0 260 250" fill="none" aria-hidden="true">
+            <!-- нар -->
+            <g class="sun-rays" stroke="#ffd23f" stroke-width="5" stroke-linecap="round">
+                <line x1="205" y1="8" x2="205" y2="18"/>
+                <line x1="235" y1="38" x2="225" y2="38"/>
+                <line x1="185" y1="38" x2="175" y2="38"/>
+                <line x1="226" y1="17" x2="220" y2="23"/>
+                <line x1="184" y1="17" x2="190" y2="23"/>
+                <line x1="226" y1="59" x2="220" y2="53"/>
+                <line x1="184" y1="59" x2="190" y2="53"/>
+                <line x1="205" y1="68" x2="205" y2="58"/>
+            </g>
+            <circle cx="205" cy="38" r="16" fill="#ffd23f"/>
+
+            <!-- үүл -->
+            <path d="M18 70 a12 12 0 0 1 18-10 a16 16 0 0 1 30 4 a10 10 0 0 1 4 19 H22 a10 10 0 0 1 -4-13z" fill="#fff"/>
+
+            <!-- оддууд -->
+            <path class="twinkle" d="M40 120 l3 8 8 3 -8 3 -3 8 -3-8 -8-3 8-3z" fill="#f2557a"/>
+            <path class="twinkle d2" d="M225 130 l4 10 10 4 -10 4 -4 10 -4-10 -10-4 10-4z" fill="#f2557a"/>
+
+            <!-- сүүдэр -->
+            <ellipse cx="130" cy="232" rx="95" ry="10" fill="#ffc9b5"/>
+
+            <!-- TV антенн -->
+            <line x1="112" y1="78" x2="92" y2="48" stroke="#3b3b58" stroke-width="5" stroke-linecap="round"/>
+            <line x1="148" y1="78" x2="168" y2="48" stroke="#3b3b58" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="92" cy="46" r="6" fill="#f2557a"/>
+            <circle cx="168" cy="46" r="6" fill="#6c8cff"/>
+
+            <!-- TV бие -->
+            <rect x="62" y="78" width="136" height="110" rx="22" fill="#ff6b4a"/>
+            <rect x="62" y="78" width="136" height="16" rx="8" fill="#ff5a36"/>
+            <rect x="76" y="94" width="108" height="80" rx="14" fill="#fff8f2"/>
+            <!-- хөл -->
+            <rect x="88" y="186" width="12" height="22" rx="5" fill="#3b3b58"/>
+            <rect x="160" y="186" width="12" height="22" rx="5" fill="#3b3b58"/>
+
+            <!-- царай -->
+            <circle cx="108" cy="128" r="7" fill="#2b2118"/>
+            <circle cx="152" cy="128" r="7" fill="#2b2118"/>
+            <circle cx="110" cy="125" r="2.2" fill="#fff"/>
+            <circle cx="154" cy="125" r="2.2" fill="#fff"/>
+            <circle cx="96" cy="146" r="7" fill="#ffb3a1"/>
+            <circle cx="164" cy="146" r="7" fill="#ffb3a1"/>
+            <path d="M120 146 q10 10 20 0" stroke="#2b2118" stroke-width="4" stroke-linecap="round" fill="none"/>
+
+            <!-- попкорн -->
+            <g transform="translate(196 160)">
+                <circle cx="8" cy="4" r="8" fill="#fff6d6"/>
+                <circle cx="22" cy="0" r="9" fill="#fff6d6"/>
+                <circle cx="34" cy="6" r="8" fill="#fff6d6"/>
+                <path d="M0 10 h44 l-6 52 h-32z" fill="#6c8cff"/>
+                <path d="M11 10 l3 52 M22 10 v52 M33 10 l-3 52" stroke="#fff" stroke-width="4"/>
+            </g>
+        </svg>
+
+        <div class="mt-8 rounded-full bg-white px-5 py-2 text-sm font-extrabold text-emerald-800 shadow-sm">
+            🍿 Аниме үзэх цаг боллоо
         </div>
+    </div>
 
-        <h1
-            class="
-                text-2xl
-                font-bold
-                text-slate-900
-            "
-        >
-            Нэвтрэх
+    <!-- БАРУУН ТАЛ: форм -->
+    <div class="px-8 sm:px-12 py-12 flex flex-col justify-center">
+
+        <a href="/" class="inline-flex items-center gap-2 text-lg font-extrabold text-emerald-800 mb-6">
+            <span class="inline-block w-4 h-5 rounded-full bg-emerald-500 rotate-12"></span>
+            Nirgee
+        </a>
+
+        <h1 class="text-3xl font-black text-[#2b2118] leading-tight">
+            Дахин тавтай морил!
         </h1>
-
-        <p
-            class="
-                mt-2
-                text-sm
-                text-slate-500
-            "
-        >
-            Утасны дугаараа оруулна уу
+        <p class="mt-2 text-[15px] text-slate-600">
+            Таны үзэж байсан анги хүлээж байна.
         </p>
 
-    </div>
+        {% if error %}
+        <div class="mt-6 rounded-2xl bg-red-50 border-2 border-red-100 px-4 py-3 text-sm font-semibold text-red-600">
+            {{ error }}
+        </div>
+        {% endif %}
 
+        <form method="POST" action="/auth/start" class="mt-7 space-y-6">
 
-    {% if error %}
-
-    <div
-        class="
-            mb-5
-            rounded-xl
-            bg-red-50
-            border
-            border-red-100
-            px-4
-            py-3
-            text-sm
-            text-red-600
-        "
-    >
-        {{ error }}
-    </div>
-
-    {% endif %}
-
-
-    <form
-        method="POST"
-        action="/auth/start"
-        class="space-y-5"
-    >
-
-        <div>
-
-            <label
-                class="
-                    block
-                    text-sm
-                    font-semibold
-                    text-slate-700
-                    mb-2
-                "
-            >
-                Утасны дугаар
-            </label>
-
-            <div class="relative">
-
-                <span
-                    class="
-                        absolute
-                        left-4
-                        top-1/2
-                        -translate-y-1/2
-                        text-slate-400
-                    "
-                >
-                    +976
-                </span>
-
-                <input
-                    type="tel"
-                    name="phone"
-                    maxlength="8"
-                    inputmode="numeric"
-                    autocomplete="tel"
-
-                    value="{{ phone or '' }}"
-
-                    placeholder="88******"
-
-                    required
-
-                    class="
-                        w-full
-                        rounded-xl
-                        border
-                        border-slate-200
-                        bg-slate-50
-                        py-3.5
-                        pl-16
-                        pr-4
-                        text-slate-900
-                        outline-none
-
-                        focus:border-indigo-500
-                        focus:ring-4
-                        focus:ring-indigo-100
-
-                        transition
-                    "
-                >
-
+            <div>
+                <label for="phone" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">
+                    Утасны дугаар
+                </label>
+                <div class="relative">
+                    <span class="absolute left-5 top-1/2 -translate-y-1/2 font-bold text-slate-400">+976</span>
+                    <input
+                        id="phone"
+                        type="tel"
+                        name="phone"
+                        maxlength="8"
+                        inputmode="numeric"
+                        autocomplete="tel"
+                        value="{{ phone or '' }}"
+                        placeholder="88******"
+                        required
+                        autofocus
+                        class="w-full rounded-full border-2 border-[#f0e2db] bg-[#fffaf7] py-3.5 pl-[4.5rem] pr-5 text-[#2b2118] font-semibold outline-none transition focus:border-[#e0431f] focus:ring-4 focus:ring-[#e0431f]/15"
+                    >
+                </div>
             </div>
 
-        </div>
+            <button type="submit"
+                    class="btn-3d w-full rounded-full bg-[#e0431f] py-3.5 text-white font-extrabold text-base">
+                Үргэлжлүүлэх →
+            </button>
+        </form>
 
+        <p class="mt-6 text-center text-sm text-slate-600">
+            Нууц үг шаардлагагүй — утасны дугаараар баталгаажуулна.
+        </p>
 
-        <button
-            type="submit"
-
-            class="
-                w-full
-                rounded-xl
-                bg-indigo-600
-                text-white
-                py-3.5
-                font-semibold
-
-                hover:bg-indigo-700
-                active:scale-[0.98]
-
-                transition
-            "
-        >
-            Үргэлжлүүлэх
-        </button>
-
-    </form>
-
-
-    <p
-        class="
-            text-xs
-            text-center
-            text-slate-400
-            mt-6
-        "
-    >
-        Нууц үг шаардлагагүй.
-        Утасны дугаараар баталгаажуулна.
-    </p>
-    <a
-    href="/"
-    class="
-        mt-6
-        flex
-        items-center
-        justify-center
-        gap-1
-        text-sm
-        font-medium
-        text-slate-500
-        hover:text-indigo-600
-        transition
-    "
->
-    ← Нүүр хуудас руу буцах
-</a>
-
+        <a href="/" class="mt-3 text-center text-sm font-extrabold text-[#3346d3] hover:underline">
+            ← Нүүр хуудас руу буцах
+        </a>
+    </div>
 </div>
 
 </body>

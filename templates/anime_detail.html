@@ -5,7 +5,35 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" type="image/png" href="{{url_for('static', filename='site/log.PNG')}}">
-    <title>{{ anime.name }}</title>
+    {# SEO: English and Mongolian names from MongoDB #}
+    {% set en_name = anime.name_en|default(anime.english_name|default(anime.en_name|default(anime.name, true), true), true) %}
+    {% set mn_name = anime.name_mn|default(anime.mongolian_name|default(anime.mn_name|default(anime.name_mon|default(anime.name_mongolian|default('', true), true), true), true), true) %}
+    {% set seo_name = en_name ~ (' / ' ~ mn_name if mn_name and mn_name != en_name else '') %}
+    {% set seo_title = seo_name ~ ' - Монгол хадмал | Nirgee' %}
+    {% set seo_description = (seo_name ~ ' - Монгол хадмал. ' ~ (anime.description|default('', true)|striptags|trim))|trim|truncate(160, true, '…', 0) %}
+    {% set canonical_url = 'https://nirgee.tech/anime/' ~ anime.id %}
+
+    <title>{{ seo_title }}</title>
+    <meta name="description" content="{{ seo_description }}">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="{{ canonical_url }}">
+
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Nirgee">
+    <meta property="og:locale" content="mn_MN">
+    <meta property="og:title" content="{{ seo_title }}">
+    <meta property="og:description" content="{{ seo_description }}">
+    <meta property="og:url" content="{{ canonical_url }}">
+    {% if anime.image_url %}
+    <meta property="og:image" content="{{ anime.image_url }}">
+    {% endif %}
+
+    <meta name="twitter:card" content="{{ 'summary_large_image' if anime.image_url else 'summary' }}">
+    <meta name="twitter:title" content="{{ seo_title }}">
+    <meta name="twitter:description" content="{{ seo_description }}">
+    {% if anime.image_url %}
+    <meta name="twitter:image" content="{{ anime.image_url }}">
+    {% endif %}
     <script src="https://cdn.tailwindcss.com"></script>
 
     <style>
@@ -34,7 +62,7 @@
         <!-- POSTER -->
         <div>
             {% if anime.image_url %}
-            <img src="{{ anime.image_url }}" alt="{{ anime.name }}"
+            <img src="{{ anime.image_url }}" alt="{{ seo_name }}"
                  class="w-full max-w-[240px] rounded-2xl shadow-xl">
             {% endif %}
         </div>
@@ -42,7 +70,16 @@
         <!-- INFO -->
         <div>
             <div class="flex items-start justify-between gap-4">
-                <h1 class="text-3xl md:text-4xl font-bold">{{ anime.name }}</h1>
+                <div class="min-w-0">
+                    <h1 class="text-3xl md:text-4xl font-bold">{{ en_name }}</h1>
+                    {% if mn_name and mn_name != en_name %}
+                    <p class="mt-2 text-xl text-slate-300">{{ mn_name }}</p>
+                    {% endif %}
+                    {% if anime.name != en_name and anime.name != mn_name %}
+                    <p class="mt-1 text-sm text-slate-400">{{ anime.name }}</p>
+                    {% endif %}
+                    <p class="mt-2 text-sm font-medium text-slate-400">Монгол хадмал</p>
+                </div>
             
                 <button type="button" id="favBtn"
                         data-anime-id="{{ anime.id }}"

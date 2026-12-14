@@ -1,0 +1,13 @@
+@app.route("/robots.txt")
+def robots():
+    return Response(
+        """User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /payment/
+
+Sitemap: https://nirgee.tech/sitemap.xml
+""",
+        mimetype="text/plain"
+    )
