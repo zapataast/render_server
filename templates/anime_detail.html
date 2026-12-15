@@ -289,6 +289,32 @@
                 <span class="text-amber-400 text-xl">&rarr;</span>
                 </button>
 
+            <!-- QPAY (verify.mn): ACTIVE -->
+                <button type="button" id="qpayBtn" onclick="startQpayPayment()"
+                class="w-full flex items-center justify-between text-left rounded-xl border border-sky-500/50 bg-sky-500/10 hover:bg-sky-500/20 px-4 py-4 transition">
+                <div>
+                    <div class="font-semibold text-white">QPay</div>
+                    <div class="text-xs text-slate-400 mt-1">QR уншуулах эсвэл банкны апп-аар</div>
+                </div>
+                <span class="text-sky-400 text-xl">&rarr;</span>
+                </button>
+
+                <!-- QPAY QR / BANK APPS -->
+                <div id="qpayPanel" class="hidden rounded-xl bg-white p-4 space-y-3">
+                    <!-- Утсан дээр: банкаа сонгоход тухайн апп шууд нээгдэнэ -->
+                    <div id="qpayBanksWrap" class="hidden">
+                        <p class="text-xs font-semibold text-slate-500 mb-2">Банкаа сонгоно уу — апп нь шууд нээгдэнэ</p>
+                        <div id="qpayBanks" class="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto"></div>
+                    </div>
+                    <!-- Компьютер дээр: утасныхаа банкны апп-аар QR уншуулна -->
+                    <div id="qpayQrWrap" class="hidden text-center">
+                        <img id="qpayQr" alt="QPay QR" class="mx-auto w-52 h-52 object-contain">
+                        <p class="text-xs text-slate-500 mt-1">Банкны апп-аараа QR уншуулна уу</p>
+                    </div>
+                    <a id="qpayShort" target="_blank" rel="noopener noreferrer"
+                       class="hidden block text-center text-sm font-semibold text-sky-600 underline">QPay хуудсыг нээх</a>
+                </div>
+
                 <!-- PAYMENT STATUS -->
                 <div id="paymentStatus" class="hidden mt-4 p-4 rounded-xl bg-slate-800 border border-slate-700">
                 <div class="flex items-center gap-3">
@@ -388,6 +414,7 @@
             newTab.document.body.textContent = "Paylink төлбөрийн хуудас нээж байна...";
         }
 
+        qpayPanel.classList.add("hidden");
         setPaymentStatus("Төлбөрийн нэхэмжлэх үүсгэж байна...");
 
         try {
@@ -451,6 +478,125 @@
             paylinkBtn.disabled = false;
             paylinkBtn.classList.remove("opacity-60");
         }
+    }
+
+    const qpayBtn = document.getElementById("qpayBtn");
+    const qpayPanel = document.getElementById("qpayPanel");
+    const qpayQr = document.getElementById("qpayQr");
+    const qpayShort = document.getElementById("qpayShort");
+    const qpayBanks = document.getElementById("qpayBanks");
+
+    async function startQpayPayment() {
+        if (!selectedVideoId || creatingPayment) return;
+
+        creatingPayment = true;
+        qpayBtn.disabled = true;
+        qpayBtn.classList.add("opacity-60");
+        qpayPanel.classList.add("hidden");
+        setPaymentStatus("QPay нэхэмжлэх үүсгэж байна...");
+
+        try {
+            const response = await fetch(
+                "/payment/create/" + encodeURIComponent(selectedVideoId) + "?provider=qpay",
+                { method: "POST", credentials: "same-origin" }
+            );
+            const data = await response.json().catch(() => ({}));
+
+            if (response.status === 401) {
+                window.location.href = "/login?next=" + encodeURIComponent(location.pathname);
+                return;
+            }
+            if (!response.ok) {
+                throw new Error(data.error || "QPay нэхэмжлэх үүсгэхэд алдаа гарлаа.");
+            }
+            if (data.status === "paid") {
+                setPaymentStatus("Энэ анги аль хэдийн төлөгдсөн байна.", false);
+                window.showPageLoader?.();
+                window.location.href = "/watch/" + encodeURIComponent(data.video_id);
+                return;
+            }
+
+            renderQpay(data);
+            currentPaymentId = data.payment_id;
+            setPaymentStatus("QR уншуулж эсвэл банкаа сонгож төлнө үү. Төлбөр хүлээж байна...");
+            startPaymentPolling(currentPaymentId);
+
+        } catch (error) {
+            setPaymentStatus(error.message, false);
+            console.error("QPay error:", error);
+        } finally {
+            creatingPayment = false;
+            qpayBtn.disabled = false;
+            qpayBtn.classList.remove("opacity-60");
+        }
+    }
+
+    const qpayBanksWrap = document.getElementById("qpayBanksWrap");
+    const qpayQrWrap = document.getElementById("qpayQrWrap");
+    const LAST_BANK_KEY = "qpay_last_bank";
+    // Утас/таблет эсэх — deeplink (khanbank://...) зөвхөн тэнд ажиллана
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+        (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+
+    function renderQpay(data) {
+        // QR зураг (base64 эсвэл бүтэн URL)
+        const qr = data.qr_image || "";
+        if (qr) {
+            qpayQr.src = /^(data:|https?:)/.test(qr) ? qr : "data:image/png;base64," + qr;
+        }
+
+        if (data.short_url) {
+            qpayShort.href = data.short_url;
+            qpayShort.classList.remove("hidden");
+        } else {
+            qpayShort.classList.add("hidden");
+        }
+
+        // Банкны апп-ын deeplink-үүд. Өмнө нь сонгосон банк хамгийн эхэнд.
+        let lastBank = "";
+        try { lastBank = localStorage.getItem(LAST_BANK_KEY) || ""; } catch (e) {}
+        const urls = (data.urls || []).filter(u =>
+            /^[a-z][a-z0-9+.-]*:/i.test(u.link || "") && !/^(javascript|data|vbscript):/i.test(u.link));
+        urls.sort((a, b) => (b.name === lastBank) - (a.name === lastBank));
+
+        qpayBanks.replaceChildren();
+        urls.forEach(u => {
+            const a = document.createElement("a");
+            a.href = u.link;
+            a.title = u.name || "";
+            a.addEventListener("click", () => {
+                try { localStorage.setItem(LAST_BANK_KEY, u.name || ""); } catch (e) {}
+                setPaymentStatus(`${u.name || "Банк"} апп нээгдэж байна... Төлөөд энд буцаж ирээрэй.`);
+                // Апп нээгдвэл энэ хуудас далд орно. 2.5 сек дараа ч харагдсаар байвал
+                // апп суугаагүй байж магадгүй — QR-ыг харуулна.
+                setTimeout(() => {
+                    if (document.visibilityState === "visible" && currentPaymentId && qr) {
+                        qpayQrWrap.classList.remove("hidden");
+                        setPaymentStatus(`${u.name || "Банк"} апп нээгдсэнгүй бол өөр банк сонгох эсвэл QR-ыг уншуулна уу.`);
+                    }
+                }, 2500);
+            });
+            a.className = "flex flex-col items-center gap-1 rounded-xl p-1 text-[10px] text-slate-600 text-center leading-tight hover:bg-slate-100" +
+                (u.name && u.name === lastBank ? " ring-2 ring-sky-400" : "");
+            if (u.logo) {
+                const img = document.createElement("img");
+                img.src = u.logo;
+                img.alt = "";
+                img.className = "w-10 h-10 rounded-xl object-cover";
+                a.appendChild(img);
+            }
+            const span = document.createElement("span");
+            span.textContent = u.name || "Банк";
+            span.className = "line-clamp-2";
+            a.appendChild(span);
+            qpayBanks.appendChild(a);
+        });
+        const hasBanks = qpayBanks.children.length > 0;
+        // Утсан дээр банкны жагсаалт, компьютер дээр QR. Аль нэг нь байхгүй бол нөгөөг харуулна.
+        qpayBanksWrap.classList.toggle("hidden", !(hasBanks && (isMobile || !qr)));
+        qpayQrWrap.classList.toggle("hidden", !(qr && (!isMobile || !hasBanks)));
+
+        qpayPanel.classList.remove("hidden");
     }
 
     function showPaymentLink(url) {
@@ -518,7 +664,8 @@
                 clearInterval(paymentTimer);
                 paymentTimer = null;
                 currentPaymentId = null;
-                setPaymentStatus("Нэхэмжлэхийн хугацаа дууссан. Дахин \"Paylink\" дарж шинээр төлнө үү.", false);
+                qpayPanel.classList.add("hidden");
+                setPaymentStatus("Нэхэмжлэхийн хугацаа дууссан. Төлбөрийн хэлбэрээ дахин сонгож шинээр төлнө үү.", false);
             } else {
                 setPaymentStatus("Төлбөр хүлээж байна...");
             }
@@ -535,6 +682,10 @@
     // Paylink tab-аас буцаж ирэхэд шууд шалгана.
     window.addEventListener("focus", () => {
         if (currentPaymentId) checkPayment(currentPaymentId);
+    });
+    // Утсан дээр банкны апп-аас буцаж ирэхэд (tab дахин харагдахад) шууд шалгана.
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && currentPaymentId) checkPayment(currentPaymentId);
     });
 
     document.addEventListener("keydown", e => {

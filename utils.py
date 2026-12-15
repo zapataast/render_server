@@ -440,8 +440,36 @@ def verify_create_session(phone="85963616",code = None , verify_url=None,api_key
     return r.json();
 
 
-def verify_qpay_invoices():
-    pass 
+def _verify_qpay_headers():
+    return {
+        "content-type": "application/json",
+        "Authorization": f"Bearer {os.getenv('api_key_verify', '')}",
+    }
+
+
+def create_invoice_verify(amount, description, idempotency_key):
+    """verify.mn QPay нэхэмжлэх үүсгэх. (status_code, json) буцаана."""
+    url = os.getenv("verify_url", "https://api.verify.mn").rstrip("/") + "/qpay/invoices"
+    headers = _verify_qpay_headers()
+    headers["Idempotency-Key"] = str(idempotency_key)
+    r = requests.post(url, json={"amount": amount, "description": description},
+                      headers=headers, timeout=10)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"raw": r.text[:500]}
+    return r.status_code, data
+
+
+def check_invoice_verify(invoice_id):
+    """verify.mn QPay нэхэмжлэхийн төлөв. (status_code, json) буцаана."""
+    url = os.getenv("verify_url", "https://api.verify.mn").rstrip("/") + f"/qpay/invoices/{invoice_id}"
+    r = requests.get(url, headers=_verify_qpay_headers(), timeout=10)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"raw": r.text[:500]}
+    return r.status_code, data
 
 
 def send_anime_info_to_mongodb(metadata,anime_collection):

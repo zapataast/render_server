@@ -4,41 +4,152 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ heading or 'PIN код' }}</title>
+
     <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: "Nunito", ui-sans-serif, system-ui, sans-serif; }
+
+        @keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-8px) } }
+        @keyframes twinkle { 0%,100% { opacity: 1; transform: scale(1) } 50% { opacity: .4; transform: scale(.8) } }
+        @keyframes spin-slow { to { transform: rotate(360deg) } }
+        .float { animation: float 3.2s ease-in-out infinite; }
+        .twinkle { animation: twinkle 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+        .twinkle.d2 { animation-delay: 1.2s; }
+        .sun-rays { animation: spin-slow 18s linear infinite; transform-box: fill-box; transform-origin: center; }
+
+        .btn-3d { box-shadow: 0 5px 0 #9a2a12; transition: transform .1s, box-shadow .1s, background-color .2s; }
+        .btn-3d:hover { background-color: #c2391a; }
+        .btn-3d:active { transform: translateY(4px); box-shadow: 0 1px 0 #9a2a12; }
+    </style>
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
 </head>
-<body class="min-h-screen bg-slate-50 flex items-center justify-center px-4">
 
-<div class="w-full max-w-md bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-100 p-8">
+<body class="min-h-screen bg-[#dff3e6] flex items-center justify-center px-4 py-10 relative overflow-hidden">
 
-    <div class="text-center mb-8">
-        <div class="mx-auto w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center text-white text-2xl font-bold mb-4">A</div>
-        <h1 class="text-2xl font-bold text-slate-900">{{ heading or 'PIN код' }}</h1>
-        <p class="mt-2 text-sm text-slate-500">+976 {{ phone }} дугаарын {{ 'нууц үгийг' if label else 'PIN кодыг' }} оруулна уу</p>
+<div class="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full bg-[#c9d6ff]"></div>
+<div class="pointer-events-none absolute -bottom-28 -left-24 w-80 h-80 rounded-full bg-[#ffe18f]"></div>
+
+<div class="relative w-full max-w-4xl grid md:grid-cols-2 rounded-[32px] overflow-hidden bg-white shadow-[0_30px_60px_-20px_rgba(20,80,50,.25)]">
+
+    <!-- ЗҮҮН ТАЛ: зураг (TV + цоож) -->
+    <div class="hidden md:flex flex-col items-center justify-center bg-[#ffe5d9] px-10 py-14">
+
+        <svg class="float" width="260" height="250" viewBox="0 0 260 250" fill="none" aria-hidden="true">
+            <g class="sun-rays" stroke="#ffd23f" stroke-width="5" stroke-linecap="round">
+                <line x1="205" y1="8" x2="205" y2="18"/>
+                <line x1="235" y1="38" x2="225" y2="38"/>
+                <line x1="185" y1="38" x2="175" y2="38"/>
+                <line x1="226" y1="17" x2="220" y2="23"/>
+                <line x1="184" y1="17" x2="190" y2="23"/>
+                <line x1="226" y1="59" x2="220" y2="53"/>
+                <line x1="184" y1="59" x2="190" y2="53"/>
+                <line x1="205" y1="68" x2="205" y2="58"/>
+            </g>
+            <circle cx="205" cy="38" r="16" fill="#ffd23f"/>
+
+            <path d="M18 70 a12 12 0 0 1 18-10 a16 16 0 0 1 30 4 a10 10 0 0 1 4 19 H22 a10 10 0 0 1 -4-13z" fill="#fff"/>
+
+            <path class="twinkle" d="M40 120 l3 8 8 3 -8 3 -3 8 -3-8 -8-3 8-3z" fill="#f2557a"/>
+            <path class="twinkle d2" d="M225 110 l4 10 10 4 -10 4 -4 10 -4-10 -10-4 10-4z" fill="#f2557a"/>
+
+            <ellipse cx="130" cy="232" rx="95" ry="10" fill="#ffc9b5"/>
+
+            <line x1="112" y1="78" x2="92" y2="48" stroke="#3b3b58" stroke-width="5" stroke-linecap="round"/>
+            <line x1="148" y1="78" x2="168" y2="48" stroke="#3b3b58" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="92" cy="46" r="6" fill="#f2557a"/>
+            <circle cx="168" cy="46" r="6" fill="#6c8cff"/>
+
+            <rect x="62" y="78" width="136" height="110" rx="22" fill="#ff6b4a"/>
+            <rect x="62" y="78" width="136" height="16" rx="8" fill="#ff5a36"/>
+            <rect x="76" y="94" width="108" height="80" rx="14" fill="#fff8f2"/>
+            <rect x="88" y="186" width="12" height="22" rx="5" fill="#3b3b58"/>
+            <rect x="160" y="186" width="12" height="22" rx="5" fill="#3b3b58"/>
+
+            <!-- нүд аних (нууц үг харахгүй байна 😌) -->
+            <path d="M101 129 q7 -6 14 0" stroke="#2b2118" stroke-width="4" stroke-linecap="round" fill="none"/>
+            <path d="M145 129 q7 -6 14 0" stroke="#2b2118" stroke-width="4" stroke-linecap="round" fill="none"/>
+            <circle cx="96" cy="146" r="7" fill="#ffb3a1"/>
+            <circle cx="164" cy="146" r="7" fill="#ffb3a1"/>
+            <path d="M120 146 q10 10 20 0" stroke="#2b2118" stroke-width="4" stroke-linecap="round" fill="none"/>
+
+            <!-- цоож -->
+            <g transform="translate(198 158)">
+                <path d="M9 22 v-9 a13 13 0 0 1 26 0 v9" stroke="#3b3b58" stroke-width="6" fill="none" stroke-linecap="round"/>
+                <rect x="0" y="20" width="44" height="38" rx="9" fill="#6c8cff"/>
+                <circle cx="22" cy="36" r="5" fill="#fff"/>
+                <rect x="20" y="38" width="4" height="10" rx="2" fill="#fff"/>
+            </g>
+        </svg>
+
+        <div class="mt-8 rounded-full bg-white px-5 py-2 text-sm font-extrabold text-emerald-800 shadow-sm">
+            🔒 Нүдээ аниад байя, бичээрэй
+        </div>
     </div>
 
-    {% if error %}
-    <div class="mb-5 rounded-xl bg-red-50 border border-red-100 px-4 py-3 text-sm text-red-600">{{ error }}</div>
-    {% endif %}
+    <!-- БАРУУН ТАЛ: форм -->
+    <div class="px-8 sm:px-12 py-12 flex flex-col justify-center">
 
-    <form method="POST" action="{{ action or url_for('auth_pin') }}" class="space-y-5">
-        <div>
-            <label class="block text-sm font-semibold text-slate-700 mb-2">{{ label or 'PIN код' }}</label>
-            <input type="password" name="pin" autocomplete="current-password" autofocus required
-                   class="w-full rounded-xl border border-slate-200 bg-slate-50 py-3.5 px-4 text-slate-900 outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100 transition">
+        <a href="/" class="inline-flex items-center gap-2 text-lg font-extrabold text-emerald-800 mb-6">
+            <span class="inline-block w-4 h-5 rounded-full bg-emerald-500 rotate-12"></span>
+            Nirgee
+        </a>
+
+        <h1 class="text-3xl font-black text-[#2b2118] leading-tight">
+            {{ heading or 'PIN код' }}
+        </h1>
+        <p class="mt-2 text-[15px] text-slate-600">
+            <span class="font-bold text-[#2b2118]">+976 {{ phone }}</span>
+            дугаарын {{ 'нууц үгийг' if label else 'PIN кодыг' }} оруулна уу.
+        </p>
+
+        {% if error %}
+        <div class="mt-6 rounded-2xl bg-red-50 border-2 border-red-100 px-4 py-3 text-sm font-semibold text-red-600">
+            {{ error }}
         </div>
+        {% endif %}
 
-        <button type="submit"
-                class="w-full rounded-xl bg-indigo-600 text-white py-3.5 font-semibold hover:bg-indigo-700 active:scale-[0.98] transition">
-            Нэвтрэх
-        </button>
-    </form>
+        <form method="POST" action="{{ action or url_for('auth_pin') }}" class="mt-7 space-y-6">
+            <div>
+                <label for="pin" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">
+                    {{ label or 'PIN код' }}
+                </label>
+                <div class="relative">
+                    <input id="pin" type="password" name="pin" autocomplete="current-password" autofocus required
+                           class="w-full rounded-full border-2 border-[#f0e2db] bg-[#fffaf7] py-3.5 pl-5 pr-14 text-[#2b2118] font-semibold outline-none transition focus:border-[#e0431f] focus:ring-4 focus:ring-[#e0431f]/15">
+                    <button type="button" id="togglePin" aria-label="Харуулах"
+                            class="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full text-lg hover:bg-[#ffe5d9] transition">👁</button>
+                </div>
+            </div>
 
-    <a href="{{ url_for('login') }}"
-       class="mt-6 flex items-center justify-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 transition">
-        ← Өөр дугаараар нэвтрэх
-    </a>
+            <button type="submit"
+                    class="btn-3d w-full rounded-full bg-[#e0431f] py-3.5 text-white font-extrabold text-base">
+                Нэвтрэх →
+            </button>
+        </form>
+
+        <a href="{{ url_for('login') }}" class="mt-6 text-center text-sm font-extrabold text-[#3346d3] hover:underline">
+            ← Өөр дугаараар нэвтрэх
+        </a>
+    </div>
 </div>
+
+<script>
+    (function () {
+        var input = document.getElementById("pin");
+        var btn = document.getElementById("togglePin");
+        btn.addEventListener("click", function () {
+            var show = input.type === "password";
+            input.type = show ? "text" : "password";
+            btn.textContent = show ? "🙈" : "👁";
+            btn.setAttribute("aria-label", show ? "Нуух" : "Харуулах");
+            input.focus();
+        });
+    })();
+</script>
 
 </body>
 </html>

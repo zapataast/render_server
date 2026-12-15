@@ -2412,6 +2412,88 @@ def paylink_invoice_paid(invid):
 
 
 # ============================================================
+# verify.mn QPay
+# ============================================================
+counters_collection = mongo_db["counters"]
+QPAY_IDEM_COUNTER = "qpay_idempotency_key"
+try:
+    # 6 оронтой тоолуур — анх 100000-аас эхэлж, нэхэмжлэх бүрт +1
+    counters_collection.update_one(
+        {"_id": QPAY_IDEM_COUNTER}, {"$setOnInsert": {"seq": 100000}}, upsert=True
+    )
+except Exception as e:
+    print("❌ counters init error:", e)
+
+
+def next_idempotency_key():
+    """Atomic +1 — олон worker зэрэг дуудсан ч давхардахгүй."""
+    doc = counters_collection.find_one_and_update(
+        {"_id": QPAY_IDEM_COUNTER},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return str(doc["seq"])
+
+
+VERIFY_PAID_STATUSES = {"paid", "success", "succeeded", "completed"}
+VERIFY_CLOSED_STATUSES = {"canceled", "cancelled", "expired", "failed"}
+
+
+def _verify_body(data):
+    """verify.mn хариуны үндсэн объект ({"data": {...}} хэлбэртэй байж болно)."""
+    if not isinstance(data, dict):
+        return {}
+    for k in ("data", "invoice", "result"):
+        if isinstance(data.get(k), dict):
+            return {**data, **data[k]}
+    return data
+
+
+def verify_invoice_status(invoice_id):
+    """verify.mn QPay нэхэмжлэхийн төлөв: paid / pending / canceled / expired. Алдаа бол None."""
+    try:
+        code, data = check_invoice_verify(invoice_id)
+    except Exception as e:
+        print("❌ verify.mn QPay check error:", e)
+        return None
+    if code != 200:
+        print("❌ verify.mn QPay check failed:", invoice_id, code, data)
+        return None
+    body = _verify_body(data)
+    # Жишээ хариу: {"invoiceId": ..., "status": "OPEN", "paidAt": null, "expiresAt": "2026-12-16T04:08:56.554Z"}
+    if body.get("paid") is True or body.get("paidAt"):
+        return "paid"
+    status = str(body.get("status") or body.get("invoice_status")
+                 or body.get("payment_status") or "").lower()
+    if status in VERIFY_PAID_STATUSES:
+        return "paid"
+    if status in VERIFY_CLOSED_STATUSES:
+        return "canceled" if status == "failed" else status
+    expires_at = body.get("expiresAt") or body.get("expires_at")
+    if expires_at:
+        try:
+            exp = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp < datetime.now(timezone.utc):
+                return "expired"
+        except ValueError:
+            pass
+    return "pending"   # OPEN гэх мэт
+
+
+def invoice_status(purchase):
+    """Худалдан авалтын нэхэмжлэхийг provider-оор нь шалгана. Алдаа бол None."""
+    invid = (purchase or {}).get("payment_id")
+    if not invid:
+        return None
+    if purchase.get("provider") == "qpay":
+        return verify_invoice_status(invid)
+    return paylink_invoice_status(invid)
+
+
+# ============================================================
 # ХУГАЦАА ХЭТЭРСЭН НЭХЭМЖЛЭХ ЦУЦЛАХ — pending бөгөөд 12 цагаас хуучин
 # нэхэмжлэхийг Paylink дээр цуцалж, status="cancelled" болгоно.
 # ============================================================
@@ -2443,6 +2525,8 @@ def cancel_stale_invoices(limit=50):
         p = purchases_collection.find_one_and_update(
             {
                 "created_at": {"$lt": cutoff},
+                # QPay (verify.mn) нэхэмжлэхийг verify өөрөө 24 цагт EXPIRED болгодог — цуцлахгүй
+                "provider": {"$ne": "qpay"},
                 "$or": [
                     {"status": "pending", "cancel_retry_at": {"$exists": False}},
                     {"status": "pending", "cancel_retry_at": {"$lt": now}},
@@ -2458,7 +2542,7 @@ def cancel_stale_invoices(limit=50):
 
         invid = p.get("payment_id")
         # Цуцлахаас өмнө Paylink дээрх төлвийг шалгана — төлсөн хүний эрхийг алдагдуулахгүй
-        pl_status = paylink_invoice_status(invid) if invid else "canceled"
+        pl_status = invoice_status(p) if invid else "canceled"
         if pl_status == "paid":
             purchases_collection.update_one({"_id": p["_id"]}, {"$set": {"status": "pending"}})
             mark_purchase_paid(p["_id"])
@@ -3423,9 +3507,16 @@ def payment(video_id):
         "status": "pending",
     })
 
+    provider = str(request.args.get("provider")
+                   or (request.get_json(silent=True) or {}).get("provider")
+                   or "paylink").lower()
+    if provider not in ("paylink", "qpay"):
+        return jsonify({"error": "Төлбөрийн хэлбэр буруу."}), 400
+
     # Өмнөх нэхэмжлэхийг аль хэдийн төлсөн байж магадгүй — дарж бичихээс өмнө шалгана
     old_invid = (pending or {}).get("payment_id")
-    old_status = paylink_invoice_status(old_invid) if old_invid else None
+    old_provider = (pending or {}).get("provider") or "paylink"
+    old_status = invoice_status(pending) if old_invid else None
     if old_status == "paid":
         mark_purchase_paid(pending["_id"])
         return jsonify({"status": "paid", "video_id": str(video_id)}), 200
@@ -3433,41 +3524,77 @@ def payment(video_id):
     chars = "ABCDEF123456789"
     msg = 'Нэхэмжлэх: ' + "".join(secrets.choice(chars) for _ in range(6))
 
-    try:
-        result = create_invoice_paylink(amount, msg)
-    except Exception as e:
-        print("❌ Paylink create error:", e)
-        return jsonify({"error": "Paylink-тэй холбогдож чадсангүй. Дахин оролдоно уу."}), 502
-
-    if result.get("response_code") != "RC000000":
-        return jsonify({"error": "Paylink нэхэмжлэх үүсгэхэд алдаа гарлаа."}), 502
-
-    resp = result.get("response") or {}
-    payment_link = resp.get("payment_link")
-    if not payment_link:
-        return jsonify({"error": "Paylink төлбөрийн холбоос олдсонгүй."}), 502
-
     fields = {
         "amount": amount,
-        "payment_id": resp.get("invid"),   # Paylink invoice id
-        "provider": "paylink",
+        "provider": provider,
         "msg": msg,
         "status": "pending",
         "created_at": datetime.now(timezone.utc),
     }
+    out = {"payment_id": msg, "provider": provider}
+
+    if provider == "qpay":
+        idem_key = next_idempotency_key()
+        try:
+            code, data = create_invoice_verify(amount, msg, idem_key)
+        except Exception as e:
+            print("❌ verify.mn QPay create error:", e)
+            return jsonify({"error": "QPay-тэй холбогдож чадсангүй. Дахин оролдоно уу."}), 502
+
+        body = _verify_body(data)
+        invoice_id = body.get("id") or body.get("invoice_id") or body.get("invoiceId")
+        print("[QPAY CREATE]", code, idem_key, data)
+        if code not in (200, 201) or not invoice_id:
+            return jsonify({"error": "QPay нэхэмжлэх үүсгэхэд алдаа гарлаа."}), 502
+
+        urls = []
+        for u in body.get("urls") or body.get("deeplinks") or []:
+            if isinstance(u, dict) and u.get("link"):
+                urls.append({
+                    "name": u.get("description") or u.get("name") or "",
+                    "logo": u.get("logo") or "",
+                    "link": u["link"],
+                })
+        fields.update({"payment_id": str(invoice_id), "idempotency_key": idem_key})
+        out.update({
+            "qr_image": body.get("qr_image") or body.get("qrImage") or "",
+            "qr_text": body.get("qr_text") or body.get("qrText") or "",
+            "short_url": (body.get("qPay_shortUrl") or body.get("short_url")
+                          or body.get("shortUrl") or body.get("payment_url") or ""),
+            "urls": urls,
+        })
+    else:
+        try:
+            result = create_invoice_paylink(amount, msg)
+        except Exception as e:
+            print("❌ Paylink create error:", e)
+            return jsonify({"error": "Paylink-тэй холбогдож чадсангүй. Дахин оролдоно уу."}), 502
+
+        if result.get("response_code") != "RC000000":
+            return jsonify({"error": "Paylink нэхэмжлэх үүсгэхэд алдаа гарлаа."}), 502
+
+        resp = result.get("response") or {}
+        payment_link = resp.get("payment_link")
+        if not payment_link:
+            return jsonify({"error": "Paylink төлбөрийн холбоос олдсонгүй."}), 502
+        fields["payment_id"] = resp.get("invid")   # Paylink invoice id
+        out["payment_link"] = payment_link
+
     if pending:
         # Шинэ нэхэмжлэхээр шинэчилнэ — хуучин msg-ээр шалгаад 404 авахаас сэргийлнэ
         purchases_collection.update_one(
-            {"_id": pending["_id"]}, {"$set": fields, "$unset": {"cancel_retry_at": ""}}
+            {"_id": pending["_id"]},
+            {"$set": fields, "$unset": {"cancel_retry_at": "", "idempotency_key": ""}
+             if provider == "paylink" else {"cancel_retry_at": ""}},
         )
-        # Хуучин нэхэмжлэх Paylink дээр pending хэвээр байвал цуцална
-        # (canceled/expired бол дахин цуцлах шаардлагагүй)
-        if old_invid and old_status == "pending":
+        # Хуучин Paylink нэхэмжлэх pending хэвээр байвал цуцална
+        # (canceled/expired бол дахин цуцлах шаардлагагүй; QPay-д цуцлах API байхгүй)
+        if old_invid and old_provider == "paylink" and old_status == "pending":
             paylink_cancel_invoice(old_invid)
     else:
         purchases_collection.insert_one({"user_id": user_id, "video_id": str(video_id), **fields})
 
-    return jsonify({"payment_id": msg, "payment_link": payment_link}), 200
+    return jsonify(out), 200
 @app.get("/api/comments")
 def api_comments_list():
     video_id = request.args.get("video_id", "")
@@ -3540,9 +3667,9 @@ def check_payment(msg):
     if not payment_id:
         return jsonify({"error": "Payment ID олдсонгүй"}), 400
 
-    pl_status = paylink_invoice_status(payment_id)
+    pl_status = invoice_status(purchase)
     if pl_status is None:
-        return jsonify({"error": "Paylink шалгахад алдаа гарлаа"}), 502
+        return jsonify({"error": "Төлбөр шалгахад алдаа гарлаа"}), 502
 
     if pl_status == "paid":
         mark_purchase_paid(purchase["_id"])
