@@ -1,0 +1,19 @@
+{# Чатад (Messenger, Telegram, Discord…) link илгээхэд гарах preview.
+   og_title / og_description / og_image / og_url-ийг дамжуулахгүй бол сайтын ерөнхий утга. #}
+{% set _site = 'https://nirgee.tech' %}
+{% set _title = og_title or 'Nirgee — Монгол хадмалтай аниме' %}
+{% set _desc = og_description or 'Аниме, кино, цувралыг Монгол хадмалтайгаар онлайн үзээрэй.' %}
+{% set _image = og_image or (_site ~ url_for('static', filename='site/log.PNG')) %}
+{% set _url = og_url or (_site ~ request.path) %}
+<meta name="description" content="{{ _desc }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nirgee">
+<meta property="og:locale" content="mn_MN">
+<meta property="og:title" content="{{ _title }}">
+<meta property="og:description" content="{{ _desc }}">
+<meta property="og:url" content="{{ _url }}">
+<meta property="og:image" content="{{ _image }}">
+<meta name="twitter:card" content="{{ 'summary_large_image' if og_image else 'summary' }}">
+<meta name="twitter:title" content="{{ _title }}">
+<meta name="twitter:description" content="{{ _desc }}">
+<meta name="twitter:image" content="{{ _image }}">

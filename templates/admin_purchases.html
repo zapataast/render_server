@@ -39,6 +39,7 @@
             <option value="" {% if not status %}selected{% endif %}>Бүх төлөв</option>
             <option value="paid" {% if status == 'paid' %}selected{% endif %}>Төлөгдсөн</option>
             <option value="pending" {% if status == 'pending' %}selected{% endif %}>Хүлээгдэж буй</option>
+            <option value="cancelled" {% if status == 'cancelled' %}selected{% endif %}>Цуцлагдсан</option>
             <option value="other" {% if status == 'other' %}selected{% endif %}>Бусад</option>
         </select>
         <button class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold">Шүүх</button>
@@ -77,6 +78,8 @@
                             <span class="text-xs px-2 py-1 rounded-full bg-green-50 text-green-700">Төлөгдсөн</span>
                         {% elif r.status == 'pending' %}
                             <span class="text-xs px-2 py-1 rounded-full bg-amber-50 text-amber-700">Хүлээгдэж буй</span>
+                        {% elif r.status == 'cancelled' %}
+                            <span class="text-xs px-2 py-1 rounded-full bg-red-50 text-red-600">Цуцлагдсан</span>
                         {% else %}
                             <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-600">{{ r.status or '—' }}</span>
                         {% endif %}

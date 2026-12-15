@@ -293,6 +293,22 @@ def video_rating_stats() -> list[dict]:
         conn.close()
     return rows
 
+def cancel_invoice_paylink(inv_id=""):
+    import requests
+    
+    url = paylink_url+ "v1/external/process"
+
+    payload = { "invid": inv_id }
+    headers = {
+        "content-type": "application/json",
+        "pc": "cu0905",
+        "X-SIGNATURE": os.getenv("paylink_token" , False),
+        "X-USERNAME": os.getenv("paylink_username" , 'zapataast@gmail.com')
+    }
+
+    response = requests.post(url, json=payload, headers=headers,timeout=3)
+
+    return response.json()
 
 def check_invoice_paylink(inv_id='inv_mw7mxyy2404052'):
     import requests

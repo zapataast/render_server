@@ -2154,10 +2154,10 @@ def admin_purchases():
     per_page = 50
 
     query = {}
-    if status in ("paid", "pending"):
+    if status in ("paid", "pending", "cancelled"):
         query["status"] = status
     elif status:
-        query["status"] = {"$nin": ["paid", "pending"]}
+        query["status"] = {"$nin": ["paid", "pending", "cancelled"]}
     if uid:
         # user_id зарим бичлэгт str, заримд ObjectId
         query["user_id"] = {"$in": list({uid, _to_query_id(uid)})}
@@ -2389,8 +2389,12 @@ def mark_purchase_paid(purchase_id):
     )
 
 
-def paylink_invoice_paid(invid):
-    """Paylink дээр нэхэмжлэх төлөгдсөн эсэх. Алдаа гарвал None."""
+# Paylink invoice status: pending / paid / canceled / expired
+PAYLINK_CLOSED_STATUSES = {"canceled", "cancelled", "expired"}
+
+
+def paylink_invoice_status(invid):
+    """Paylink дээрх нэхэмжлэхийн status (жижиг үсгээр). Алдаа гарвал None."""
     try:
         result = check_invoice_paylink(invid)
     except Exception as e:
@@ -2398,8 +2402,104 @@ def paylink_invoice_paid(invid):
         return None
     if result.get("response_code") != "RC000000":
         return None
-    data = result.get("response") or {}
-    return str(data.get("status", "")).lower() == "paid"
+    return str((result.get("response") or {}).get("status", "")).lower() or None
+
+
+def paylink_invoice_paid(invid):
+    """Paylink дээр нэхэмжлэх төлөгдсөн эсэх. Алдаа гарвал None."""
+    status = paylink_invoice_status(invid)
+    return None if status is None else status == "paid"
+
+
+# ============================================================
+# ХУГАЦАА ХЭТЭРСЭН НЭХЭМЖЛЭХ ЦУЦЛАХ — pending бөгөөд 12 цагаас хуучин
+# нэхэмжлэхийг Paylink дээр цуцалж, status="cancelled" болгоно.
+# ============================================================
+INVOICE_CANCEL_HOURS = int(os.getenv("INVOICE_CANCEL_HOURS", "12"))
+INVOICE_CANCEL_INTERVAL = 30 * 60   # секунд тутам шалгана
+INVOICE_CANCEL_RETRY = 60 * 60      # цуцлалт амжилтгүй бол 1 цагийн дараа дахин
+
+
+def paylink_cancel_invoice(invid):
+    """Paylink дээр нэхэмжлэх цуцлах. Амжилттай бол True."""
+    try:
+        result = cancel_invoice_paylink(invid)
+    except Exception as e:
+        print("❌ Paylink cancel error:", e)
+        return False
+    ok = result.get("response_code") == "RC000000"
+    if not ok:
+        print("❌ Paylink cancel failed:", invid, result)
+    return ok
+
+
+def cancel_stale_invoices(limit=50):
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=INVOICE_CANCEL_HOURS)
+    done = {"cancelled": 0, "paid": 0, "failed": 0}
+
+    for _ in range(limit):
+        # Atomic claim — олон gunicorn worker нэг нэхэмжлэхийг давхар боловсруулахгүй
+        p = purchases_collection.find_one_and_update(
+            {
+                "created_at": {"$lt": cutoff},
+                "$or": [
+                    {"status": "pending", "cancel_retry_at": {"$exists": False}},
+                    {"status": "pending", "cancel_retry_at": {"$lt": now}},
+                    # worker унаж гацсан claim (10 минутаас хуучин)
+                    {"status": "cancelling", "cancel_claimed_at": {"$lt": now - timedelta(minutes=10)}},
+                ],
+            },
+            {"$set": {"status": "cancelling", "cancel_claimed_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not p:
+            break
+
+        invid = p.get("payment_id")
+        # Цуцлахаас өмнө Paylink дээрх төлвийг шалгана — төлсөн хүний эрхийг алдагдуулахгүй
+        pl_status = paylink_invoice_status(invid) if invid else "canceled"
+        if pl_status == "paid":
+            purchases_collection.update_one({"_id": p["_id"]}, {"$set": {"status": "pending"}})
+            mark_purchase_paid(p["_id"])
+            done["paid"] += 1
+            continue
+
+        # Paylink талдаа аль хэдийн canceled/expired бол цуцлах API дуудахгүй
+        already_closed = pl_status in PAYLINK_CLOSED_STATUSES
+        if pl_status is None or (not already_closed and not paylink_cancel_invoice(invid)):
+            # Paylink хариу өгсөнгүй — дараа дахин оролдоно
+            purchases_collection.update_one(
+                {"_id": p["_id"]},
+                {"$set": {"status": "pending", "cancel_retry_at": now + timedelta(seconds=INVOICE_CANCEL_RETRY)}},
+            )
+            done["failed"] += 1
+            continue
+
+        purchases_collection.update_one(
+            {"_id": p["_id"]},
+            {"$set": {"status": "cancelled", "cancelled_at": now,
+                      "paylink_status": pl_status if already_closed else "canceled"},
+             "$unset": {"cancel_retry_at": ""}},
+        )
+        done["cancelled"] += 1
+
+    if any(done.values()):
+        print(f"[INVOICE CANCEL] {done}")
+    return done
+
+
+def _invoice_cancel_loop():
+    time.sleep(60)   # app бүрэн ачаалагдтал хүлээнэ
+    while True:
+        try:
+            cancel_stale_invoices()
+        except Exception as e:
+            print("[INVOICE CANCEL] error:", e)
+        time.sleep(INVOICE_CANCEL_INTERVAL)
+
+
+threading.Thread(target=_invoice_cancel_loop, daemon=True, name="invoice-cancel").start()
 
 
 def get_paid_video_ids(user_id, videos):
@@ -2421,11 +2521,40 @@ def get_paid_video_ids(user_id, videos):
     return {str(p["video_id"]) for p in purchases}
 
 
+def watch_og_meta(video_id):
+    """/watch/<id> link-ийг чатад илгээхэд гарах preview (анги + анимэгийн зураг)."""
+    if not ObjectId.is_valid(video_id):
+        return {}
+    video = videos_collection.find_one(
+        {"_id": ObjectId(video_id), "is_uploaded": True},
+        {"title": 1, "episode_number": 1, "anime_id": 1, "screenshot": 1},
+    )
+    if not video:
+        return {}
+    anime = {}
+    if video.get("anime_id") and ObjectId.is_valid(str(video["anime_id"])):
+        anime = anime_collection.find_one(
+            {"_id": ObjectId(str(video["anime_id"]))},
+            {"name": 1, "name_mn": 1, "image_url": 1, "description": 1},
+        ) or {}
+    name = anime.get("name") or video.get("title") or "Аниме"
+    ep = video.get("episode_number")
+    title = f"{name}" + (f" — {ep}-р анги" if ep is not None else "") + " | Nirgee"
+    desc = (anime.get("description") or f"{name} Монгол хадмалтай үзээрэй.").strip()
+    return {
+        "og_title": title,
+        "og_description": desc[:160],
+        "og_image": (video.get("screenshot") or {}).get("url") or anime.get("image_url") or None,
+        "og_url": f"https://nirgee.tech/watch/{video_id}",
+    }
+
+
 @app.get("/watch/<video_id>")
 def watch_video(video_id):
     user = get_current_user()
     if not user:
-        return render_template("login.html")
+        # Нэвтрээгүй (чатын preview bot г.м.) — нэвтрэх хуудсыг ангийн preview-тэй харуулна
+        return render_template("login.html", **watch_og_meta(video_id))
 
     if not ObjectId.is_valid(video_id):
         abort(404)
@@ -3295,7 +3424,9 @@ def payment(video_id):
     })
 
     # Өмнөх нэхэмжлэхийг аль хэдийн төлсөн байж магадгүй — дарж бичихээс өмнө шалгана
-    if pending and pending.get("payment_id") and paylink_invoice_paid(pending["payment_id"]):
+    old_invid = (pending or {}).get("payment_id")
+    old_status = paylink_invoice_status(old_invid) if old_invid else None
+    if old_status == "paid":
         mark_purchase_paid(pending["_id"])
         return jsonify({"status": "paid", "video_id": str(video_id)}), 200
 
@@ -3326,7 +3457,13 @@ def payment(video_id):
     }
     if pending:
         # Шинэ нэхэмжлэхээр шинэчилнэ — хуучин msg-ээр шалгаад 404 авахаас сэргийлнэ
-        purchases_collection.update_one({"_id": pending["_id"]}, {"$set": fields})
+        purchases_collection.update_one(
+            {"_id": pending["_id"]}, {"$set": fields, "$unset": {"cancel_retry_at": ""}}
+        )
+        # Хуучин нэхэмжлэх Paylink дээр pending хэвээр байвал цуцална
+        # (canceled/expired бол дахин цуцлах шаардлагагүй)
+        if old_invid and old_status == "pending":
+            paylink_cancel_invoice(old_invid)
     else:
         purchases_collection.insert_one({"user_id": user_id, "video_id": str(video_id), **fields})
 
@@ -3403,17 +3540,26 @@ def check_payment(msg):
     if not payment_id:
         return jsonify({"error": "Payment ID олдсонгүй"}), 400
 
-    paid = paylink_invoice_paid(payment_id)
-    if paid is None:
+    pl_status = paylink_invoice_status(payment_id)
+    if pl_status is None:
         return jsonify({"error": "Paylink шалгахад алдаа гарлаа"}), 502
 
-    if paid:
+    if pl_status == "paid":
         mark_purchase_paid(purchase["_id"])
 
         return jsonify({
             "status": "paid",
             "video_id": str(purchase["video_id"])
         })
+
+    # Paylink талдаа цуцлагдсан / хугацаа дууссан — browser-ийн шалгалтыг зогсооно
+    if pl_status in PAYLINK_CLOSED_STATUSES:
+        purchases_collection.update_one(
+            {"_id": purchase["_id"], "status": "pending"},
+            {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc),
+                      "paylink_status": pl_status}},
+        )
+        return jsonify({"status": "cancelled"})
 
     return jsonify({"status": "pending"})
 

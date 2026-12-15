@@ -24,16 +24,14 @@
     <meta property="og:title" content="{{ seo_title }}">
     <meta property="og:description" content="{{ seo_description }}">
     <meta property="og:url" content="{{ canonical_url }}">
-    {% if anime.image_url %}
-    <meta property="og:image" content="{{ anime.image_url }}">
-    {% endif %}
+    {# Зураггүй анимэд сайтын лого (чатын preview хоосон гарахгүй) #}
+    {% set og_img = anime.image_url or ('https://nirgee.tech' ~ url_for('static', filename='site/log.PNG')) %}
+    <meta property="og:image" content="{{ og_img }}">
 
     <meta name="twitter:card" content="{{ 'summary_large_image' if anime.image_url else 'summary' }}">
     <meta name="twitter:title" content="{{ seo_title }}">
     <meta name="twitter:description" content="{{ seo_description }}">
-    {% if anime.image_url %}
-    <meta name="twitter:image" content="{{ anime.image_url }}">
-    {% endif %}
+    <meta name="twitter:image" content="{{ og_img }}">
     <script src="https://cdn.tailwindcss.com"></script>
 
     <style>
@@ -515,6 +513,12 @@
                 // Одоо тухайн ангийг нээнэ.
                 window.showPageLoader?.();
                 window.location.href = "/watch/" + encodeURIComponent(data.video_id);
+            } else if (data.status === "cancelled" || data.status === "cancelling") {
+                // 12 цагаас хуучирсан нэхэмжлэх цуцлагдсан — шалгалтыг зогсооно
+                clearInterval(paymentTimer);
+                paymentTimer = null;
+                currentPaymentId = null;
+                setPaymentStatus("Нэхэмжлэхийн хугацаа дууссан. Дахин \"Paylink\" дарж шинээр төлнө үү.", false);
             } else {
                 setPaymentStatus("Төлбөр хүлээж байна...");
             }
