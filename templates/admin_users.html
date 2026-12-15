@@ -179,6 +179,21 @@
             text-overflow: ellipsis;
         }
 
+        tr.today-login td {
+            background: #ecfdf3;
+        }
+
+        .today-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 3px;
+            background: #ecfdf3;
+            border: 1px solid #86efac;
+            margin: 0 4px 0 10px;
+            vertical-align: middle;
+        }
+
         .count {
             color: #6b7280;
             font-size: 14px;
@@ -197,6 +212,7 @@
             <h1>Хэрэглэгчийн удирдлага</h1>
             <div class="count">
                 Нийт {{ users|length }} хэрэглэгч
+                <span class="today-dot"></span>Өнөөдөр нэвтэрсэн: {{ today_count or 0 }}
             </div>
         </div>
 
@@ -227,7 +243,7 @@
                 <tbody id="users-body">
 
                 {% for user in users %}
-                    <tr id="user-row-{{ user._id }}">
+                    <tr id="user-row-{{ user._id }}"{% if user.logged_in_today %} class="today-login"{% endif %}>
 
                         <td>
                             <div class="user">

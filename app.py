@@ -5534,12 +5534,24 @@ def admin_users_page():
         ).sort("created_at", -1)
     )
 
+    # Монголын цагаар (UTC+8) өнөөдрийн 00:00-г naive UTC болгож харьцуулна
+    mn_now = utcnow() + timedelta(hours=8)
+    today_start_utc = mn_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=8)
+
+    today_count = 0
     for user in users:
         user["_id"] = str(user["_id"])
+        last = user.get("last_login_at")
+        if isinstance(last, datetime) and last.tzinfo is not None:
+            last = last.astimezone(timezone.utc).replace(tzinfo=None)
+        user["logged_in_today"] = isinstance(last, datetime) and last >= today_start_utc
+        if user["logged_in_today"]:
+            today_count += 1
 
     return render_template(
         "admin_users.html",
         users=users,
+        today_count=today_count,
         current_user_id=str(session.get("user_id") or ""),
     )
 
