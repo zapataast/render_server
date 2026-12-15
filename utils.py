@@ -576,18 +576,23 @@ def get_video_duration(file_path):
         "quiet",
         "-print_format",
         "json",
-        "-show_format",
+        # Зөвхөн duration авна — metadata (title гэх мэт)-ийн кирилл/япон
+        # тэмдэгт гаралтад орохгүй
+        "-show_entries",
+        "format=duration",
         file_path,
     ]
 
     result = subprocess.run(
         command,
         capture_output=True,
-        text=True,
+        # Windows-ийн cp1252 биш UTF-8-аар уншина, таарахгүй byte-ыг орлуулна
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
 
-    data = json.loads(result.stdout)
+    data = json.loads(result.stdout or "{}")
 
     duration = data.get(
         "format",

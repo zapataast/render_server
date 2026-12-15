@@ -461,7 +461,50 @@ body {
             'settings',
             'fullscreen'
         ],
-        settings: ['speed']
+        settings: ['speed'],
+        // iPhone Safari div-ийг fullscreen болгодоггүй → Plyr CSS fallback хийж
+        // Safari-ийн хаяг/таб харагдсаар байдаг. iosNative нь iOS-ийн жинхэнэ
+        // видео fullscreen-ийг ашиглана (бүх browser UI нуугдана).
+        fullscreen: { enabled: true, fallback: true, iosNative: true }
+    });
+
+    // Компьютер: ← / → 10 секунд гүйлгэнэ, Space — pause/play (player дээр focus байхгүй үед ч)
+    const SEEK_STEP = 10;
+    document.addEventListener('keydown', (e) => {
+        const isSpace = e.code === 'Space' || e.key === ' ';
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && !isSpace) return;
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        const t = e.target;
+        // Сэтгэгдэл бичиж байхад зай/курсор ердийнхөөрөө ажиллана
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+        // Товч/линк дээр focus байхад Space нь тэр товчийг дарна — хөндөхгүй
+        if (isSpace && t && t.closest && t.closest('button, a, [role="button"]')) return;
+        // Player дээр focus байвал Plyr өөрөө зохицуулдаг — давхар ажиллуулахгүй
+        if (player.elements && player.elements.container && player.elements.container.contains(t)) return;
+        // Resume асуулт нээлттэй байхад видеог хөндөхгүй
+        const rm = document.getElementById('resumeModal');
+        if (rm && rm.classList.contains('show')) return;
+
+        e.preventDefault();   // Space-ээр хуудас доош гүйхгүй
+        if (isSpace) {
+            if (e.repeat) return;   // удаан дарахад анивчихгүй
+            player.togglePlay();
+            return;
+        }
+        if (!video.duration) return;
+        if (e.key === 'ArrowLeft') player.rewind(SEEK_STEP);
+        else player.forward(SEEK_STEP);
+    });
+
+    // Android: fullscreen-д ороход хэвтээ байрлалд түгжинэ, гарахад суллана
+    player.on('enterfullscreen', () => {
+        try {
+            const p = screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape');
+            if (p && p.catch) p.catch(() => {});
+        } catch (e) {}
+    });
+    player.on('exitfullscreen', () => {
+        try { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); } catch (e) {}
     });
     const RESUME_AT = {{ resume_at|default(0)|float }}
 
