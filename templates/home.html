@@ -296,14 +296,14 @@
 
     <!-- HEADER -->
     <div class="mb-8">
-        <h1 class="text-3xl md:text-4xl font-bold">Anime</h1>
-        <p class="text-slate-400 mt-2">Үзэх Anime-аа сонгоно уу</p>
+        <h1 id="list-title" class="text-3xl md:text-4xl font-bold">Бүгд</h1>
+        <p id="list-subtitle" class="text-slate-400 mt-2">Үзэх анимэ, кино, цувралаа сонгоно уу</p>
     </div>
 
     <!-- SEARCH + TYPE FILTER -->
     <div class="mb-8 flex flex-col md:flex-row gap-3">
         <div class="relative flex-1">
-            <input id="anime-search" type="text" placeholder="Anime нэрээр хайх..." autocomplete="off"
+            <input id="anime-search" type="text" placeholder="Нэрээр хайх..." autocomplete="off"
                    class="w-full h-12 rounded-xl bg-slate-900 border border-slate-800 px-4 pl-11 text-sm text-white placeholder:text-slate-500 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition">
             <svg class="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m21 21-4.35-4.35m1.35-5.65a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"></path>
@@ -821,6 +821,16 @@ document.addEventListener('DOMContentLoaded', function () {
             a.classList.toggle('bg-indigo-600', on);
             a.classList.toggle('text-white', on);
         });
+        const labels = {
+            tv: ['Анимэ', 'Үзэх анимэгаа сонгоно уу'],
+            movie: ['Кино', 'Үзэх киногоо сонгоно уу'],
+            series: ['Цуврал кино', 'Үзэх цувралаа сонгоно уу'],
+        };
+        const opt = typeFilter.options[typeFilter.selectedIndex];
+        const [title, sub] = labels[typeFilter.value]
+            || (typeFilter.value ? [opt.text, 'Үзэх зүйлээ сонгоно уу'] : ['Бүгд', 'Үзэх анимэ, кино, цувралаа сонгоно уу']);
+        document.getElementById('list-title').textContent = title;
+        document.getElementById('list-subtitle').textContent = sub;
     }
     navLinks.forEach(a => a.addEventListener('click', function (e) {
         e.preventDefault();
