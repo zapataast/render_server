@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Алдааны мэдээлэл</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-6xl mx-auto px-4 py-8">
+
+    <div class="flex items-end justify-between mb-5">
+        <div>
+            <a href="/dashboard"
+               class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 mb-2 transition">
+                ← Dashboard руу буцах
+            </a>
+            <h1 class="text-2xl font-bold">Алдааны мэдээлэл</h1>
+        </div>
+        <span class="text-sm text-slate-500">Нийт: {{ total }}</span>
+    </div>
+
+    <!-- Шийдэгдээгүй мэдээллийг төрлөөр -->
+    <div class="flex flex-wrap gap-2 mb-5">
+        <a href="?status=open"
+           class="bg-white border rounded-xl px-4 py-2 {% if status == 'open' and not rtype %}border-indigo-400 ring-2 ring-indigo-100{% else %}border-slate-200{% endif %}">
+            <div class="text-xs text-slate-400">Шийдэгдээгүй</div>
+            <div class="text-lg font-bold text-red-600">{{ open_count }}</div>
+        </a>
+        {% for key, label in types.items() %}{% if by_type.get(key) %}
+        <a href="?status=open&type={{ key }}"
+           class="bg-white border rounded-xl px-4 py-2 {% if rtype == key %}border-indigo-400 ring-2 ring-indigo-100{% else %}border-slate-200{% endif %}">
+            <div class="text-xs text-slate-400">{{ label }}</div>
+            <div class="text-lg font-bold">{{ by_type[key] }}</div>
+        </a>
+        {% endif %}{% endfor %}
+    </div>
+
+    <form method="get" class="flex flex-wrap gap-2 mb-5">
+        <select name="status" class="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+            <option value="open" {% if status == 'open' %}selected{% endif %}>Шийдэгдээгүй</option>
+            <option value="resolved" {% if status == 'resolved' %}selected{% endif %}>Шийдэгдсэн</option>
+            <option value="all" {% if status not in ('open', 'resolved') %}selected{% endif %}>Бүгд</option>
+        </select>
+        <select name="type" class="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+            <option value="">Бүх төрөл</option>
+            {% for key, label in types.items() %}
+            <option value="{{ key }}" {% if rtype == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        <button class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold">Шүүх</button>
+    </form>
+
+    <div class="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+        <table class="w-full text-sm">
+            <thead class="bg-slate-100 text-slate-600 text-left">
+                <tr>
+                    <th class="px-4 py-3 whitespace-nowrap">Огноо</th>
+                    <th class="px-4 py-3">Анимэ / Анги</th>
+                    <th class="px-4 py-3">Төрөл</th>
+                    <th class="px-4 py-3">Тайлбар</th>
+                    <th class="px-4 py-3">Хэрэглэгч</th>
+                    <th class="px-4 py-3">Төлөв</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for r in rows %}
+                <tr id="r-{{ r.id }}" class="border-t border-slate-100 hover:bg-slate-50 align-top {% if r.status == 'resolved' %}opacity-60{% endif %}">
+                    <td class="px-4 py-2 whitespace-nowrap">{{ r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '—' }}</td>
+                    <td class="px-4 py-2">
+                        <div class="font-medium">{{ r.anime_name or '—' }}</div>
+                        <a class="text-xs text-slate-500 hover:text-indigo-600" href="/watch/{{ r.video_id }}" target="_blank">
+                            {% if r.episode_number is not none %}{{ r.episode_number }}-р анги · {% endif %}{{ r.video_title or '—' }}
+                        </a>
+                        {% if r.position_text %}<div class="text-xs text-slate-400">⏱ {{ r.position_text }}-д</div>{% endif %}
+                    </td>
+                    <td class="px-4 py-2">
+                        <span class="text-xs px-2 py-1 rounded-full whitespace-nowrap
+                            {% if r.type in ('no_video', 'no_audio') %}bg-red-50 text-red-600
+                            {% elif r.type == 'no_sub' %}bg-amber-50 text-amber-700
+                            {% else %}bg-slate-100 text-slate-600{% endif %}">{{ r.type_label }}</span>
+                    </td>
+                    <td class="px-4 py-2 max-w-xs">
+                        <div class="whitespace-pre-line break-words">{{ r.note or '' }}</div>
+                        <div class="text-[11px] text-slate-400 truncate" title="{{ r.ua }}">{{ r.ua }}</div>
+                    </td>
+                    <td class="px-4 py-2">
+                        <div>{{ r.nickname }}</div>
+                        <div class="text-xs text-slate-400">{{ r.phone }}</div>
+                    </td>
+                    <td class="px-4 py-2 whitespace-nowrap">
+                        {% if r.status == 'resolved' %}
+                            <button onclick="setStatus('{{ r.id }}', 'open')"
+                                    class="text-xs px-2 py-1 rounded-full bg-green-50 text-green-700 hover:bg-green-100">✓ Шийдэгдсэн</button>
+                        {% else %}
+                            <button onclick="setStatus('{{ r.id }}', 'resolved')"
+                                    class="text-xs px-3 py-1 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Шийдсэн</button>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="px-4 py-10 text-center text-slate-400">Мэдээлэл алга</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="flex items-center justify-center gap-3 mt-5 text-sm">
+        {% if page > 1 %}
+        <a class="px-3 py-1.5 rounded-lg border bg-white" href="?page={{ page-1 }}&status={{ status }}&type={{ rtype }}">← Өмнөх</a>
+        {% endif %}
+        <span class="text-slate-500">{{ page }} / {{ pages }}</span>
+        {% if page < pages %}
+        <a class="px-3 py-1.5 rounded-lg border bg-white" href="?page={{ page+1 }}&status={{ status }}&type={{ rtype }}">Дараах →</a>
+        {% endif %}
+    </div>
+</div>
+<script>
+async function setStatus(id, status) {
+    const r = await fetch(`/api/admin/reports/${id}/status`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({status}),
+    });
+    if (r.ok) location.reload();
+    else alert("Төлөв солиход алдаа гарлаа");
+}
+</script>
+</body>
+</html>

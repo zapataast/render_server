@@ -2211,6 +2211,131 @@ def admin_purchases():
                            paid_sum=paid_sum, paid_count=paid_count)
 
 
+# =====================================================================
+# REPORT — хэрэглэгч ангийн алдааг мэдээлэх
+# =====================================================================
+# Хадгалалт: MySQL video_reports (utils.py — add_report, list_reports, ...)
+REPORT_TYPES = {
+    "no_video": "Бичлэг гарахгүй байна",
+    "no_sub": "Хадмал (саб) гарахгүй / буруу",
+    "no_audio": "Дуу гарахгүй байна",
+    "buffering": "Гацаж / удаан ачаалж байна",
+    "wrong_episode": "Буруу анги / дараалал буруу",
+    "quality": "Чанар муу",
+    "other": "Бусад",
+}
+REPORT_DAILY_LIMIT = 20
+
+
+@app.post("/api/report")
+@login_required
+def report_create():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    video_id = str(data.get("video_id") or "")
+    rtype = str(data.get("type") or "")
+    note = str(data.get("note") or "").strip()[:500]
+
+    if rtype not in REPORT_TYPES:
+        return jsonify({"ok": False, "error": "Төрлөө сонгоно уу."}), 400
+    if rtype == "other" and not note:
+        return jsonify({"ok": False, "error": "Юу болсныг товч бичнэ үү."}), 400
+    if not ObjectId.is_valid(video_id):
+        return jsonify({"ok": False, "error": "Анги олдсонгүй."}), 404
+    video = videos_collection.find_one({"_id": ObjectId(video_id)},
+                                       {"title": 1, "episode_number": 1, "anime_id": 1})
+    if not video:
+        return jsonify({"ok": False, "error": "Анги олдсонгүй."}), 404
+
+    uid = str(user["_id"])
+    anime = None
+    if video.get("anime_id"):
+        anime = anime_collection.find_one({"_id": _to_query_id(str(video["anime_id"]))},
+                                          {"name": 1, "name_mn": 1})
+    try:
+        position = round(float(data.get("position") or 0), 1)
+    except (TypeError, ValueError):
+        position = 0
+
+    try:
+        # Нэг ангид нэг төрлийн мэдээллийг 10 минутад нэг л удаа
+        if report_recent_exists(uid, video_id, rtype, minutes=10):
+            return jsonify({"ok": True, "duplicate": True})
+        if report_count_since(uid, hours=24) >= REPORT_DAILY_LIMIT:
+            return jsonify({"ok": False, "error": "Өнөөдөр хэт олон мэдээлэл илгээсэн байна."}), 429
+
+        add_report(
+            user_id=uid,
+            video_id=video_id,
+            anime_id=str(video.get("anime_id") or ""),
+            # Анги/анимэ устсан ч түүх уншигдахаар нэрийг хадгална
+            anime_name=(anime or {}).get("name_mn") or (anime or {}).get("name") or "",
+            episode_number=video.get("episode_number"),
+            video_title=video.get("title") or "",
+            rtype=rtype,
+            note=note,
+            position_sec=position,
+            ua=request.headers.get("User-Agent", ""),
+        )
+    except Exception as e:
+        print("❌ [REPORT] save failed:", repr(e))
+        return jsonify({"ok": False, "error": "Хадгалахад алдаа гарлаа. Дахин оролдоно уу."}), 500
+    return jsonify({"ok": True})
+
+
+@app.get("/admin/reports")
+@admin_required
+def admin_reports():
+    page = request.args.get("page", 1, type=int)
+    status = (request.args.get("status") or "open").strip()
+    rtype = (request.args.get("type") or "").strip()
+    per_page = 50
+
+    if rtype not in REPORT_TYPES:
+        rtype = ""
+    st = status if status in ("open", "resolved") else None
+
+    total, _ = list_reports(page=1, per_page=1, status=st, rtype=rtype or None)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = max(1, min(page, pages))
+    _, rows = list_reports(page=page, per_page=per_page, status=st, rtype=rtype or None)
+
+    by_type = report_open_counts()
+    open_count = sum(by_type.values())
+
+    users = {}
+    user_ids = list({r.get("user_id") for r in rows if r.get("user_id")})
+    if user_ids:
+        for u in users_collection.find({"_id": {"$in": [_to_query_id(i) for i in user_ids]}},
+                                       {"nickname": 1, "phone": 1}):
+            users[str(u["_id"])] = u
+
+    for r in rows:
+        r["id"] = str(r["id"])
+        u = users.get(r.get("user_id") or "", {})
+        r["nickname"] = u.get("nickname") or "—"
+        r["phone"] = u.get("phone") or ""
+        r["type_label"] = REPORT_TYPES.get(r.get("type"), r.get("type") or "—")
+        ca = r.get("created_at")
+        r["created_at"] = ca + timedelta(hours=8) if isinstance(ca, datetime) else None  # Улаанбаатар
+        pos = int(r.get("position_sec") or 0)
+        r["position_text"] = f"{pos // 60}:{pos % 60:02d}" if pos else ""
+
+    return render_template("admin_reports.html", rows=rows, total=total, page=page, pages=pages,
+                           status=status, rtype=rtype, types=REPORT_TYPES,
+                           open_count=open_count, by_type=by_type)
+
+
+@app.post("/api/admin/reports/<int:report_id>/status")
+@admin_required
+def admin_report_status(report_id):
+    status = (request.get_json(silent=True) or {}).get("status")
+    if status not in ("open", "resolved"):
+        return jsonify({"ok": False, "error": "Буруу төлөв"}), 400
+    ok = set_report_status(report_id, status)
+    return jsonify({"ok": ok}), (200 if ok else 404)
+
+
 @app.post("/api/admin/comments/<int:comment_id>/delete")
 @admin_required
 def admin_comment_delete(comment_id):
@@ -3157,8 +3282,12 @@ def file_too_large(_):
 
 ANIME_PAGE_SIZE = 18
 
-def fetch_anime_page(q="", anime_type="", page=1):
+def fetch_anime_page(q="", anime_type="", page=1, genre=""):
     query = {"active": True}
+
+    # genre_ids нь ObjectId эсвэл str байж болох тул хоёуланг нь шүүнэ
+    if genre and ObjectId.is_valid(genre):
+        query["genre_ids"] = {"$in": [ObjectId(genre), genre]}
 
     if q:
         pattern = {"$regex": re.escape(q), "$options": "i"}
@@ -3194,13 +3323,14 @@ def fetch_anime_page(q="", anime_type="", page=1):
 def api_anime():
     q = request.args.get("q", "").strip()[:100]
     anime_type = request.args.get("type", "").strip()[:20]
+    genre = request.args.get("genre", "").strip()[:24]
 
     try:
         page = max(1, int(request.args.get("page", 1)))
     except ValueError:
         page = 1
 
-    docs, has_more = fetch_anime_page(q, anime_type, page)
+    docs, has_more = fetch_anime_page(q, anime_type, page, genre)
 
     return jsonify({
         "success": True,
@@ -3241,6 +3371,11 @@ def home():
 
     for anime in anime_list:
         anime["id"] = str(anime["_id"])
+
+    genres = [
+        {"id": str(g["_id"]), "name": g.get("name", "")}
+        for g in genres_collection.find({}, {"name": 1}).sort("name", 1)
+    ]
     # ==========================================
     # LATEST 10 UPLOADED EPISODES
     # ==========================================
@@ -3328,7 +3463,8 @@ def home():
         user=user,
         slides=slides,
         anime_list=anime_list,
-        has_more=has_more,  
+        has_more=has_more,
+        genres=genres,
         continue_item=continue_item,
         latest_episodes=latest_episodes,
         comments=comments,

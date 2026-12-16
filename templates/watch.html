@@ -37,6 +37,27 @@ body {
     background: #f5f6fa;
     color: #1f2937;
 }
+
+.report-btn {
+    margin-left: 10px; padding: 5px 11px; border-radius: 999px; font: inherit; font-size: 13px;
+    background: #fff; color: #b91c1c; border: 1px solid #fecaca; cursor: pointer;
+}
+.report-btn:hover { background: #fef2f2; }
+.report-box { max-width: 400px; text-align: left; }
+.report-box h3 { text-align: center; }
+.report-ctx { text-align: center; margin-bottom: 14px !important; }
+.report-types { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.report-types label {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid #e5e7eb; cursor: pointer; font-size: 14px;
+}
+.report-types label:has(input:checked) { border-color: #6366f1; background: #f5f3ff; }
+#reportNote {
+    width: 100%; box-sizing: border-box; min-height: 64px; padding: 8px 10px; font: inherit; font-size: 14px;
+    border: 1px solid #e5e7eb; border-radius: 10px; resize: vertical; margin-bottom: 8px;
+}
+.report-msg { min-height: 18px; font-size: 13px; margin-bottom: 8px; color: #dc2626; }
+.report-msg.ok { color: #16a34a; }
  </style>
 </head>
 
@@ -48,6 +69,29 @@ body {
         <div class="resume-actions">
             <button type="button" id="resumeNo" class="btn-ghost">Эхнээс нь</button>
             <button type="button" id="resumeYes" class="btn-primary">Үргэлжлүүлэх</button>
+        </div>
+    </div>
+</div>
+<div id="reportModal" class="resume-modal" role="dialog" aria-modal="true">
+    <div class="resume-box report-box">
+        <h3>Алдаа мэдээлэх</h3>
+        <p class="report-ctx">
+            {{ (anime.name_mn or anime.name) if anime else '' }}{% if video.episode_number %} · {{ video.episode_number }}-р анги{% endif %}
+        </p>
+        <div class="report-types">
+            <label><input type="radio" name="reportType" value="no_video"> Бичлэг гарахгүй байна</label>
+            <label><input type="radio" name="reportType" value="no_sub"> Хадмал (саб) гарахгүй / буруу</label>
+            <label><input type="radio" name="reportType" value="no_audio"> Дуу гарахгүй байна</label>
+            <label><input type="radio" name="reportType" value="buffering"> Гацаж / удаан ачаалж байна</label>
+            <label><input type="radio" name="reportType" value="wrong_episode"> Буруу анги / дараалал буруу</label>
+            <label><input type="radio" name="reportType" value="quality"> Чанар муу</label>
+            <label><input type="radio" name="reportType" value="other"> Бусад</label>
+        </div>
+        <textarea id="reportNote" maxlength="500" placeholder="Нэмэлт тайлбар (заавал биш)"></textarea>
+        <div id="reportMsg" class="report-msg"></div>
+        <div class="resume-actions">
+            <button type="button" id="reportCancel" class="btn-ghost">Болих</button>
+            <button type="button" id="reportSend" class="btn-primary">Илгээх</button>
         </div>
     </div>
 </div>
@@ -129,6 +173,8 @@ body {
                 • {{ (video.duration / 60)|round(1) }} минут
 
             {% endif %}
+
+            <button type="button" id="reportOpen" class="report-btn">🚩 Алдаа мэдээлэх</button>
 
         </div>
 <div class="episode-navigation">
@@ -481,9 +527,10 @@ body {
         if (isSpace && t && t.closest && t.closest('button, a, [role="button"]')) return;
         // Player дээр focus байвал Plyr өөрөө зохицуулдаг — давхар ажиллуулахгүй
         if (player.elements && player.elements.container && player.elements.container.contains(t)) return;
-        // Resume асуулт нээлттэй байхад видеог хөндөхгүй
+        // Resume асуулт / алдаа мэдээлэх цонх нээлттэй байхад видеог хөндөхгүй
         const rm = document.getElementById('resumeModal');
         if (rm && rm.classList.contains('show')) return;
+        if (document.getElementById('reportModal').classList.contains('show')) return;
 
         e.preventDefault();   // Space-ээр хуудас доош гүйхгүй
         if (isSpace) {
@@ -495,6 +542,55 @@ body {
         if (e.key === 'ArrowLeft') player.rewind(SEEK_STEP);
         else player.forward(SEEK_STEP);
     });
+
+    // ===== Алдаа мэдээлэх =====
+    (() => {
+        const modal = document.getElementById('reportModal');
+        const msg = document.getElementById('reportMsg');
+        const note = document.getElementById('reportNote');
+        const sendBtn = document.getElementById('reportSend');
+        const close = () => modal.classList.remove('show');
+
+        document.getElementById('reportOpen').addEventListener('click', () => {
+            msg.textContent = ''; msg.className = 'report-msg';
+            sendBtn.disabled = false;
+            modal.classList.add('show');
+        });
+        document.getElementById('reportCancel').addEventListener('click', close);
+        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+
+        sendBtn.addEventListener('click', async () => {
+            const picked = modal.querySelector('input[name="reportType"]:checked');
+            if (!picked) { msg.textContent = 'Алдааны төрлөө сонгоно уу.'; return; }
+            if (picked.value === 'other' && !note.value.trim()) {
+                msg.textContent = 'Юу болсныг товч бичнэ үү.'; note.focus(); return;
+            }
+            sendBtn.disabled = true;
+            msg.className = 'report-msg'; msg.textContent = 'Илгээж байна...';
+            try {
+                const r = await fetch('/api/report', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        video_id: "{{ video.id }}",
+                        type: picked.value,
+                        note: note.value.trim(),
+                        position: video.currentTime || 0,
+                    }),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.ok) throw new Error(d.error || 'Илгээхэд алдаа гарлаа.');
+                msg.className = 'report-msg ok';
+                msg.textContent = 'Баярлалаа! Мэдээллийг хүлээн авлаа.';
+                picked.checked = false; note.value = '';
+                setTimeout(close, 1500);
+            } catch (err) {
+                msg.className = 'report-msg';
+                msg.textContent = err.message;
+                sendBtn.disabled = false;
+            }
+        });
+    })();
 
     // Android: fullscreen-д ороход хэвтээ байрлалд түгжинэ, гарахад суллана
     player.on('enterfullscreen', () => {

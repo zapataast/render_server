@@ -2,7 +2,7 @@ import os
 import requests
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from bson import ObjectId
 from pymongo import MongoClient
 from dotenv import load_dotenv
@@ -134,6 +134,28 @@ def init_comments_table():
             KEY idx_user_updated (user_id, updated_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
+    sql_reports = """
+        CREATE TABLE IF NOT EXISTS video_reports (
+            id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            user_id        VARCHAR(64)  NOT NULL,
+            video_id       VARCHAR(64)  NOT NULL,
+            anime_id       VARCHAR(64)  NULL,
+            anime_name     VARCHAR(255) NULL,      -- анги/анимэ устсан ч түүх уншигдахаар
+            episode_number INT          NULL,
+            video_title    VARCHAR(255) NULL,
+            type           VARCHAR(32)  NOT NULL,
+            note           VARCHAR(500) NULL,
+            position_sec   DOUBLE       NOT NULL DEFAULT 0,
+            ua             VARCHAR(300) NULL,
+            status         VARCHAR(16)  NOT NULL DEFAULT 'open',
+            created_at     DATETIME     NOT NULL,  -- UTC
+            resolved_at    DATETIME     NULL,
+            PRIMARY KEY (id),
+            KEY idx_status_created (status, created_at),
+            KEY idx_user_created (user_id, created_at),
+            KEY idx_video (video_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """
     conn = get_conn()
     try:
         cur = conn.cursor()
@@ -143,6 +165,7 @@ def init_comments_table():
         cur.execute(watchsql)
         cur.execute(favorite_anime_sql)
         cur.execute(sql_watch_progress)
+        cur.execute(sql_reports)
         cur.close()
     finally:
         conn.close()
@@ -259,6 +282,138 @@ def list_all_comments(page: int = 1, per_page: int = 50, order: str = "desc",
     finally:
         conn.close()
     return total, rows
+
+
+# ===================== VIDEO REPORTS (алдааны мэдээлэл) =====================
+# created_at/resolved_at-ийг Python-оос naive UTC-гээр өгнө (MySQL серверийн цагийн бүсээс үл хамаарна)
+
+def _utc_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def report_recent_exists(user_id, video_id, rtype, minutes=10) -> bool:
+    """Нэг хэрэглэгч нэг ангид ижил төрлийн мэдээллийг саяхан илгээсэн эсэх."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT 1 FROM video_reports
+               WHERE user_id = %s AND video_id = %s AND type = %s
+                 AND created_at > %s LIMIT 1""",
+            (str(user_id), str(video_id), rtype, _utc_naive() - timedelta(minutes=minutes)),
+        )
+        found = cur.fetchone() is not None
+        cur.close()
+        return found
+    finally:
+        conn.close()
+
+
+def report_count_since(user_id, hours=24) -> int:
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) FROM video_reports WHERE user_id = %s AND created_at > %s",
+            (str(user_id), _utc_naive() - timedelta(hours=hours)),
+        )
+        n = cur.fetchone()[0]
+        cur.close()
+        return int(n)
+    finally:
+        conn.close()
+
+
+def add_report(user_id, video_id, anime_id, anime_name, episode_number, video_title,
+               rtype, note, position_sec, ua) -> int:
+    try:
+        ep = int(episode_number) if episode_number is not None else None
+    except (TypeError, ValueError):
+        ep = None
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """INSERT INTO video_reports
+                 (user_id, video_id, anime_id, anime_name, episode_number, video_title,
+                  type, note, position_sec, ua, status, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'open', %s)""",
+            (str(user_id), str(video_id), str(anime_id or "") or None,
+             (anime_name or "")[:255] or None, ep, (video_title or "")[:255] or None,
+             rtype, (note or "")[:500] or None, float(position_sec or 0),
+             (ua or "")[:300] or None, _utc_naive()),
+        )
+        new_id = cur.lastrowid
+        cur.close()
+        return new_id
+    finally:
+        conn.close()
+
+
+def list_reports(page=1, per_page=50, status=None, rtype=None):
+    """Admin: (total, rows). status: open/resolved/None (бүгд)."""
+    page = max(1, int(page))
+    per_page = max(1, min(int(per_page), 200))
+    where, params = [], []
+    if status in ("open", "resolved"):
+        where.append("status = %s")
+        params.append(status)
+    if rtype:
+        where.append("type = %s")
+        params.append(rtype)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute(f"SELECT COUNT(*) AS n FROM video_reports {where_sql}", params)
+        total = cur.fetchone()["n"]
+        cur.execute(
+            f"""SELECT id, user_id, video_id, anime_id, anime_name, episode_number, video_title,
+                       type, note, position_sec, ua, status, created_at, resolved_at
+                FROM video_reports {where_sql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT %s OFFSET %s""",
+            params + [per_page, (page - 1) * per_page],
+        )
+        rows = cur.fetchall()
+        cur.close()
+    finally:
+        conn.close()
+    return total, rows
+
+
+def report_open_counts():
+    """Шийдэгдээгүй мэдээллийн тоо төрлөөр: {type: n}."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT type, COUNT(*) FROM video_reports WHERE status = 'open' GROUP BY type")
+        out = {t: int(n) for t, n in cur.fetchall()}
+        cur.close()
+        return out
+    finally:
+        conn.close()
+
+
+def set_report_status(report_id: int, status: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE video_reports SET status = %s, resolved_at = %s WHERE id = %s",
+            (status, _utc_naive() if status == "resolved" else None, int(report_id)),
+        )
+        # rowcount нь утга өөрчлөгдөөгүй бол 0 — байгаа эсэхийг тусад нь шалгана
+        if cur.rowcount == 0:
+            cur.execute("SELECT 1 FROM video_reports WHERE id = %s", (int(report_id),))
+            ok = cur.fetchone() is not None
+        else:
+            ok = True
+        cur.close()
+        return ok
+    finally:
+        conn.close()
 
 
 def soft_delete_comment(comment_id: int) -> bool:

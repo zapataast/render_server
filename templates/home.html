@@ -36,8 +36,18 @@
 <header class="bg-[#070b1a] border-b border-white/10 sticky top-0 z-50">
     <div class="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
 
-        <!-- LOGO -->
-        <a href="/" class="text-xl font-black text-white">ANIME</a>
+        <!-- LOGO + NAV -->
+        <div class="flex items-center gap-2 sm:gap-5 min-w-0">
+        <a href="/" class="flex items-center gap-2 shrink-0">
+            <img src="{{ url_for('static', filename='site/log.PNG') }}" alt="Nirgee" class="w-8 h-8 rounded-lg object-cover">
+            <span class="hidden md:inline text-xl font-black text-white">Nirgee</span>
+        </a>
+        <nav class="flex items-center gap-1 sm:gap-2 whitespace-nowrap">
+            <a href="/#anime-list" data-nav-type="tv" class="nav-type px-2.5 sm:px-3 py-2 rounded-lg text-sm sm:text-base font-black text-white hover:bg-white/10 transition">АНИМЭ</a>
+            <a href="/#anime-list" data-nav-type="movie" class="nav-type px-2.5 sm:px-3 py-2 rounded-lg text-sm sm:text-base font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition">Кино</a>
+            <a href="/#anime-list" data-nav-type="series" class="nav-type px-2.5 sm:px-3 py-2 rounded-lg text-sm sm:text-base font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition">Цуврал кино</a>
+        </nav>
+        </div>
 
         <!-- RIGHT -->
         <div class="flex items-center gap-3">
@@ -282,7 +292,7 @@
 
 
 <!-- ===================== ANIME LIST ===================== -->
-<div class="max-w-7xl mx-auto px-5 py-10">
+<div id="anime-list" class="max-w-7xl mx-auto px-5 py-10 scroll-mt-16">
 
     <!-- HEADER -->
     <div class="mb-8">
@@ -308,6 +318,14 @@
             <option value="ona">ONA</option>
             <option value="special">Special</option>
             <option value="series">Цуврал кино</option>
+        </select>
+
+        <select id="anime-genre-filter"
+                class="h-12 w-full md:w-56 rounded-xl bg-slate-900 border border-slate-800 px-4 text-sm text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition cursor-pointer">
+            <option value="">Бүх genre</option>
+            {% for g in genres or [] %}
+            <option value="{{ g.id }}">{{ g.name }}</option>
+            {% endfor %}
         </select>
     </div>
 
@@ -736,6 +754,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const grid = document.getElementById('anime-grid');
     const searchInput = document.getElementById('anime-search');
     const typeFilter = document.getElementById('anime-type-filter');
+    const genreFilter = document.getElementById('anime-genre-filter');
     const loadMoreBtn = document.getElementById('anime-load-more');
     const emptyState = document.getElementById('anime-filter-empty');
 
@@ -752,6 +771,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const params = new URLSearchParams({
             q: searchInput.value.trim(),
             type: typeFilter.value,
+            genre: genreFilter ? genreFilter.value : '',
             page: nextPage,
         });
 
@@ -793,7 +813,25 @@ document.addEventListener('DOMContentLoaded', function () {
         debounceTimer = setTimeout(() => loadAnime(true), 400);
     });
 
-    typeFilter.addEventListener('change', () => loadAnime(true));
+    // Header-ийн АНИМЭ / Кино / Цуврал кино товч — төрлөөр шүүгээд жагсаалт руу гүйлгэнэ
+    const navLinks = Array.from(document.querySelectorAll('.nav-type'));
+    function markNav() {
+        navLinks.forEach(a => {
+            const on = a.dataset.navType === typeFilter.value;
+            a.classList.toggle('bg-indigo-600', on);
+            a.classList.toggle('text-white', on);
+        });
+    }
+    navLinks.forEach(a => a.addEventListener('click', function (e) {
+        e.preventDefault();
+        typeFilter.value = typeFilter.value === a.dataset.navType ? '' : a.dataset.navType;
+        markNav();
+        loadAnime(true);
+        document.getElementById('anime-list').scrollIntoView({ behavior: 'smooth' });
+    }));
+
+    typeFilter.addEventListener('change', () => { markNav(); loadAnime(true); });
+    if (genreFilter) genreFilter.addEventListener('change', () => loadAnime(true));
     loadMoreBtn.addEventListener('click', () => loadAnime(false));
 });
 </script>
