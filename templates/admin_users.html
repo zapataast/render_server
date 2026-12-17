@@ -166,6 +166,65 @@
             cursor: not-allowed;
         }
 
+        .create-form {
+            padding: 16px 18px;
+            margin-bottom: 16px;
+        }
+
+        .create-title {
+            font-weight: 700;
+            margin-bottom: 10px;
+        }
+
+        .create-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .create-row input {
+            flex: 1 1 160px;
+            border: 1px solid #e5e7eb;
+            border-radius: 9px;
+            padding: 9px 12px;
+            font-size: 14px;
+        }
+
+        .create-btn {
+            border: 0;
+            background: #4f46e5;
+            color: #fff;
+            padding: 9px 16px;
+            border-radius: 9px;
+            cursor: pointer;
+            font-weight: 700;
+        }
+
+        .create-btn:hover {
+            background: #4338ca;
+        }
+
+        .pin-btn {
+            border: 1px solid #e5e7eb;
+            background: #fff;
+            color: #374151;
+            padding: 5px 9px;
+            margin-left: 4px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .pin-btn:hover {
+            background: #f3f4f6;
+        }
+
+        .pin-btn.pin-del {
+            color: #dc2626;
+            border-color: #fecaca;
+        }
+
         .empty {
             padding: 50px;
             text-align: center;
@@ -221,6 +280,16 @@
         </a>
     </div>
 
+    <form id="create-user-form" class="card create-form" autocomplete="off">
+        <div class="create-title">Шинэ хэрэглэгч (PIN-ээр нэвтэрнэ)</div>
+        <div class="create-row">
+            <input name="phone" type="tel" inputmode="numeric" maxlength="12" placeholder="Утас (8 орон)" required>
+            <input name="nickname" type="text" minlength="3" maxlength="30" placeholder="Nickname" required>
+            <input name="pin" type="text" minlength="4" maxlength="32" placeholder="PIN (4-32)" required autocomplete="new-password">
+            <button type="submit" class="create-btn">+ Үүсгэх</button>
+        </div>
+    </form>
+
     <div class="card">
         <div class="table-wrapper">
 
@@ -236,6 +305,7 @@
                         <th>Бүртгүүлсэн</th>
                         <th>Сүүлд нэвтэрсэн</th>
                         <th>Төлөв</th>
+                        <th>PIN</th>
                         <th>Үйлдэл</th>
                     </tr>
                 </thead>
@@ -317,6 +387,22 @@
                             {% endif %}
                         </td>
 
+                        <td style="white-space:nowrap;">
+                            <span id="pin-badge-{{ user._id }}"
+                                  class="badge {% if user.has_pin %}badge-active{% else %}badge-auth{% endif %}">
+                                {{ 'PIN-тэй' if user.has_pin else 'Verify' }}
+                            </span>
+                            <button class="pin-btn"
+                                    onclick='setPin({{ user._id|tojson }}, {{ (user.nickname or user.phone or "User")|tojson }})'>
+                                {{ 'Солих' if user.has_pin else 'Тохируулах' }}
+                            </button>
+                            <button id="pin-del-{{ user._id }}" class="pin-btn pin-del"
+                                    {% if not user.has_pin %}style="display:none"{% endif %}
+                                    onclick='deletePin({{ user._id|tojson }}, {{ (user.nickname or user.phone or "User")|tojson }})'>
+                                Устгах
+                            </button>
+                        </td>
+
                         <td>
 
                             {% if user._id == current_user_id %}
@@ -363,6 +449,58 @@
 
 
 <script>
+document.getElementById("create-user-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const body = {
+        phone: f.phone.value.trim(),
+        nickname: f.nickname.value.trim(),
+        pin: f.pin.value,
+    };
+    try {
+        const response = await fetch("/api/admin/users", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "Accept": "application/json"},
+            body: JSON.stringify(body),
+        });
+        let data = {};
+        try { data = await response.json(); } catch (err) {}
+        if (!response.ok || !data.ok) { alert(data.message || "Үүсгэхэд алдаа гарлаа."); return; }
+        location.reload();
+    } catch (err) {
+        alert("Server-тэй холбогдоход алдаа гарлаа.");
+    }
+});
+
+async function pinRequest(id, method, body) {
+    const response = await fetch(`/api/admin/users/${id}/pin`, {
+        method,
+        headers: {"Content-Type": "application/json", "Accept": "application/json"},
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = {};
+    try { data = await response.json(); } catch (e) {}
+    if (!response.ok || !data.ok) throw new Error(data.message || "Алдаа гарлаа.");
+}
+
+async function setPin(id, name) {
+    const pin = prompt(`"${name}" хэрэглэгчийн шинэ PIN (4-32 тэмдэгт).\nPIN-тэй бол verify.mn-гүйгээр нэвтэрнэ.`);
+    if (pin === null) return;
+    if (pin.length < 4 || pin.length > 32) { alert("PIN 4-32 тэмдэгт байна."); return; }
+    try {
+        await pinRequest(id, "POST", {pin});
+        location.reload();
+    } catch (e) { alert(e.message); }
+}
+
+async function deletePin(id, name) {
+    if (!confirm(`"${name}" хэрэглэгчийн PIN-ийг устгах уу?\nДараа нь verify.mn-ээр нэвтэрнэ.`)) return;
+    try {
+        await pinRequest(id, "DELETE");
+        location.reload();
+    } catch (e) { alert(e.message); }
+}
+
 async function deleteUser(id, name) {
 
     const confirmed = confirm(

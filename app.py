@@ -1235,6 +1235,138 @@ def auth_password():
     return redirect(url_for("dashboard"))
 
 
+# ============================================================
+# ХЭРЭГЛЭГЧИЙН PIN — admin /admin/users дээрээс тохируулна. users.login_pin_hash
+# байвал verify.mn-ийг алгасаад PIN-ээр нэвтэрнэ. PIN-ийг өөрийг нь хадгалахгүй.
+# ============================================================
+USER_PIN_MIN = 4
+USER_PIN_MAX = 32
+_upin_fails = {}   # "ip" / "phone" -> (fail_count, locked_until)
+
+
+def _upin_locked(*keys):
+    now = time.time()
+    return max((_upin_fails.get(k, (0, 0))[1] for k in keys), default=0) - now
+
+
+def _upin_fail(*keys):
+    for k in keys:
+        fails, _ = _upin_fails.get(k, (0, 0))
+        fails += 1
+        _upin_fails[k] = (0, time.time() + PIN_LOCK_SECONDS) if fails >= PIN_MAX_FAILS else (fails, 0)
+
+
+@app.route("/auth/user-pin", methods=["GET", "POST"])
+def auth_user_pin():
+    phone = session.get("upin_phone")
+    user = users_collection.find_one({"phone": phone, "login_pin_hash": {"$exists": True}}) if phone else None
+    if not user:
+        return redirect(url_for("login"))
+
+    page = dict(phone=display_phone(phone), action=url_for("auth_user_pin"))
+    if request.method == "GET":
+        return render_template("pin.html", **page)
+
+    # IP болон утсаар хоёуланг нь түгжинэ (олон IP-ээс таах оролдлогоос сэргийлнэ)
+    ip_key, phone_key = f"ip:{_pin_client_ip()}", f"phone:{phone}"
+    left = _upin_locked(ip_key, phone_key)
+    if left > 0:
+        return render_template("pin.html", **page,
+                               error=f"Олон удаа буруу оруулсан. {int(left // 60) + 1} минутын дараа дахин оролдоно уу.")
+
+    try:
+        ok = check_password_hash(user["login_pin_hash"], request.form.get("pin") or "")
+    except Exception:
+        ok = False
+    if not ok:
+        _upin_fail(ip_key, phone_key)
+        print(f"⚠️ User PIN буруу: phone={phone} ip={ip_key[3:]}")
+        return render_template("pin.html", **page, error="PIN код буруу байна.")
+
+    _upin_fails.pop(ip_key, None)
+    _upin_fails.pop(phone_key, None)
+    session.clear()
+    session.permanent = True
+    session["user_id"] = str(user["_id"])
+    session["user_name"] = user.get("nickname", "Anonymous")
+    session["phone"] = phone
+    session["authenticated"] = True
+    session["login_at"] = time.time()
+    users_collection.update_one({"_id": user["_id"]}, {"$set": {"last_login_at": utcnow()}})
+    return redirect(url_for("home"))
+
+
+@app.post("/api/admin/users/<user_id>/pin")
+@admin_required
+def admin_user_set_pin(user_id):
+    if not ObjectId.is_valid(user_id):
+        return jsonify({"ok": False, "message": "User ID буруу байна."}), 400
+    pin = str((request.get_json(silent=True) or {}).get("pin") or "")
+    if not USER_PIN_MIN <= len(pin) <= USER_PIN_MAX:
+        return jsonify({"ok": False,
+                        "message": f"PIN {USER_PIN_MIN}-{USER_PIN_MAX} тэмдэгт байна."}), 400
+    result = users_collection.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"login_pin_hash": generate_password_hash(pin), "login_pin_set_at": utcnow()}},
+    )
+    if not result.matched_count:
+        return jsonify({"ok": False, "message": "Хэрэглэгч олдсонгүй."}), 404
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/users")
+@admin_required
+def admin_user_create():
+    """Admin шинэ хэрэглэгч үүсгэнэ — зөвхөн PIN-тэй (verify.mn-гүй нэвтэрнэ)."""
+    data = request.get_json(silent=True) or {}
+    phone = normalize_phone(data.get("phone"))
+    nickname = str(data.get("nickname") or "").strip()
+    pin = str(data.get("pin") or "")
+
+    if not phone:
+        return jsonify({"ok": False, "message": "Утасны дугаар буруу байна."}), 400
+    if not 3 <= len(nickname) <= 30:
+        return jsonify({"ok": False, "message": "Nickname 3-30 тэмдэгт байна."}), 400
+    if not USER_PIN_MIN <= len(pin) <= USER_PIN_MAX:
+        return jsonify({"ok": False, "message": f"PIN {USER_PIN_MIN}-{USER_PIN_MAX} тэмдэгт байна."}), 400
+    if users_collection.find_one({"phone": phone}, {"_id": 1}):
+        return jsonify({"ok": False, "message": "Энэ утсаар хэрэглэгч аль хэдийн байна."}), 409
+    if users_collection.find_one(
+        {"nickname": {"$regex": f"^{re.escape(nickname)}$", "$options": "i"}}, {"_id": 1}
+    ):
+        return jsonify({"ok": False, "message": "Энэ nickname аль хэдийн ашиглагдаж байна."}), 409
+
+    now = utcnow()
+    try:
+        result = users_collection.insert_one({
+            "phone": phone,
+            "nickname": nickname,
+            "created_at": now,
+            "is_active": True,
+            "auth_method": "pin",
+            "login_pin_hash": generate_password_hash(pin),
+            "login_pin_set_at": now,
+            "created_by_admin": str(session.get("user_id") or ""),
+        })
+    except DuplicateKeyError:
+        return jsonify({"ok": False, "message": "Энэ утсаар хэрэглэгч аль хэдийн байна."}), 409
+    return jsonify({"ok": True, "id": str(result.inserted_id)})
+
+
+@app.delete("/api/admin/users/<user_id>/pin")
+@admin_required
+def admin_user_delete_pin(user_id):
+    if not ObjectId.is_valid(user_id):
+        return jsonify({"ok": False, "message": "User ID буруу байна."}), 400
+    result = users_collection.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$unset": {"login_pin_hash": "", "login_pin_set_at": ""}},
+    )
+    if not result.matched_count:
+        return jsonify({"ok": False, "message": "Хэрэглэгч олдсонгүй."}), 404
+    return jsonify({"ok": True})
+
+
 @app.route("/admin/password", methods=["GET", "POST"])
 @admin_required
 def admin_password_page():
@@ -1292,6 +1424,11 @@ def auth_start():
     if admin_password_user(phone):
         session["pw_phone"] = phone
         return redirect(url_for("auth_password"))
+
+    # Admin-аас PIN тохируулсан хэрэглэгч verify.mn-гүйгээр PIN-ээр нэвтэрнэ
+    if users_collection.find_one({"phone": phone, "login_pin_hash": {"$exists": True}}, {"_id": 1}):
+        session["upin_phone"] = phone
+        return redirect(url_for("auth_user_pin"))
 
     # +97685963616 -> 85963616
     verify_phone = phone[4:]
@@ -2334,6 +2471,76 @@ def admin_report_status(report_id):
         return jsonify({"ok": False, "error": "Буруу төлөв"}), 400
     ok = set_report_status(report_id, status)
     return jsonify({"ok": ok}), (200 if ok else 404)
+
+
+@app.get("/admin/genres")
+@admin_required
+def admin_genres():
+    # genre_ids нь ObjectId эсвэл str байж болох тул string болгож тоолно
+    counts = {
+        row["_id"]: row["n"]
+        for row in anime_collection.aggregate([
+            {"$unwind": "$genre_ids"},
+            {"$group": {"_id": {"$toString": "$genre_ids"}, "n": {"$sum": 1}}},
+        ])
+    }
+    genres = [
+        {"id": str(g["_id"]), "name": g.get("name", ""), "count": counts.get(str(g["_id"]), 0)}
+        for g in genres_collection.find({}, {"name": 1}).sort("name", 1)
+    ]
+    return render_template("admin_genres.html", genres=genres)
+
+
+def _genre_name_from_request():
+    data = request.get_json(silent=True) or {}
+    return str(data.get("name") or "").strip()[:60]
+
+
+@app.post("/api/admin/genres")
+@admin_required
+def admin_genre_create():
+    name = _genre_name_from_request()
+    if not name:
+        return jsonify({"ok": False, "error": "Genre нэр оруулна уу."}), 400
+    try:
+        result = genres_collection.insert_one({"name": name, "created_at": utcnow()})
+    except DuplicateKeyError:
+        return jsonify({"ok": False, "error": "Энэ genre аль хэдийн байна."}), 409
+    return jsonify({"ok": True, "id": str(result.inserted_id), "name": name})
+
+
+@app.post("/api/admin/genres/<genre_id>/edit")
+@admin_required
+def admin_genre_edit(genre_id):
+    if not ObjectId.is_valid(genre_id):
+        return jsonify({"ok": False, "error": "Буруу ID"}), 400
+    name = _genre_name_from_request()
+    if not name:
+        return jsonify({"ok": False, "error": "Genre нэр оруулна уу."}), 400
+    try:
+        result = genres_collection.update_one({"_id": ObjectId(genre_id)}, {"$set": {"name": name}})
+    except DuplicateKeyError:
+        return jsonify({"ok": False, "error": "Энэ нэртэй genre аль хэдийн байна."}), 409
+    if not result.matched_count:
+        return jsonify({"ok": False, "error": "Genre олдсонгүй."}), 404
+    return jsonify({"ok": True, "name": name})
+
+
+@app.post("/api/admin/genres/<genre_id>/delete")
+@admin_required
+def admin_genre_delete(genre_id):
+    if not ObjectId.is_valid(genre_id):
+        return jsonify({"ok": False, "error": "Буруу ID"}), 400
+    oid = ObjectId(genre_id)
+    result = genres_collection.delete_one({"_id": oid})
+    if not result.deleted_count:
+        return jsonify({"ok": False, "error": "Genre олдсонгүй."}), 404
+    # Анимэнүүдээс энэ genre-ийг хасна (ObjectId болон str хэлбэрээр хоёуланг)
+    pulled = anime_collection.update_many(
+        {"genre_ids": {"$in": [oid, genre_id]}},
+        {"$pull": {"genre_ids": {"$in": [oid, genre_id]}}},
+    )
+    return jsonify({"ok": True, "anime_updated": pulled.modified_count})
 
 
 @app.post("/api/admin/comments/<int:comment_id>/delete")
@@ -4675,6 +4882,7 @@ def api_anime_delete(anime_id):
 
 
 @app.route("/admin/genre/create", methods=["POST"])
+@admin_required
 def create_genre():
 
     name = str(
@@ -5677,6 +5885,8 @@ def admin_users_page():
     today_count = 0
     for user in users:
         user["_id"] = str(user["_id"])
+        # Hash-ийг template руу дамжуулахгүй, зөвхөн байгаа эсэхийг
+        user["has_pin"] = bool(user.pop("login_pin_hash", None))
         last = user.get("last_login_at")
         if isinstance(last, datetime) and last.tzinfo is not None:
             last = last.astimezone(timezone.utc).replace(tzinfo=None)

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Genre</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-3xl mx-auto px-4 py-8">
+
+    <div class="flex items-end justify-between mb-5">
+        <div>
+            <a href="/dashboard"
+               class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 mb-2 transition">
+                ← Dashboard руу буцах
+            </a>
+            <h1 class="text-2xl font-bold">Genre</h1>
+        </div>
+        <span class="text-sm text-slate-500">Нийт: {{ genres|length }}</span>
+    </div>
+
+    <!-- НЭМЭХ -->
+    <form id="create-form" class="flex gap-2 mb-5">
+        <input id="create-name" type="text" maxlength="60" placeholder="Шинэ genre нэр..." autocomplete="off"
+               class="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100">
+        <button class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-indigo-700">+ Нэмэх</button>
+    </form>
+
+    <div class="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <table class="w-full text-sm">
+            <thead class="bg-slate-100 text-slate-600 text-left">
+                <tr>
+                    <th class="px-4 py-3">Нэр</th>
+                    <th class="px-4 py-3 w-28 text-right">Анимэ</th>
+                    <th class="px-4 py-3 w-44 text-right">Үйлдэл</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for g in genres %}
+                <tr class="border-t border-slate-100 hover:bg-slate-50" data-id="{{ g.id }}" data-count="{{ g.count }}">
+                    <td class="px-4 py-2">
+                        <span class="g-name font-medium">{{ g.name }}</span>
+                        <input class="g-input hidden w-full border border-indigo-300 rounded-lg px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
+                               type="text" maxlength="60" value="{{ g.name }}">
+                    </td>
+                    <td class="px-4 py-2 text-right text-slate-500">{{ g.count }}</td>
+                    <td class="px-4 py-2 text-right whitespace-nowrap">
+                        <button class="g-edit text-xs px-3 py-1 rounded-lg border border-slate-200 hover:bg-slate-100">Засах</button>
+                        <button class="g-save hidden text-xs px-3 py-1 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Хадгалах</button>
+                        <button class="g-cancel hidden text-xs px-3 py-1 rounded-lg border border-slate-200 hover:bg-slate-100">Болих</button>
+                        <button class="g-del text-xs px-3 py-1 rounded-lg bg-red-50 text-red-600 hover:bg-red-100">Устгах</button>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="3" class="px-4 py-10 text-center text-slate-400">Genre алга</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+async function api(url, body) {
+    const r = await fetch(url, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {}),
+    });
+    let data = {};
+    try { data = await r.json(); } catch (e) {}
+    if (!r.ok || !data.ok) throw new Error(data.error || "Алдаа гарлаа");
+    return data;
+}
+
+document.getElementById("create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = document.getElementById("create-name");
+    const name = input.value.trim();
+    if (!name) return;
+    try {
+        await api("/api/admin/genres", {name});
+        location.reload();
+    } catch (err) { alert(err.message); }
+});
+
+document.querySelectorAll("tr[data-id]").forEach(row => {
+    const id = row.dataset.id;
+    const nameEl = row.querySelector(".g-name");
+    const input = row.querySelector(".g-input");
+    const btn = cls => row.querySelector(cls);
+
+    function editing(on) {
+        nameEl.classList.toggle("hidden", on);
+        input.classList.toggle("hidden", !on);
+        btn(".g-edit").classList.toggle("hidden", on);
+        btn(".g-del").classList.toggle("hidden", on);
+        btn(".g-save").classList.toggle("hidden", !on);
+        btn(".g-cancel").classList.toggle("hidden", !on);
+        if (on) { input.value = nameEl.textContent; input.focus(); input.select(); }
+    }
+
+    async function save() {
+        const name = input.value.trim();
+        if (!name) return;
+        try {
+            const data = await api(`/api/admin/genres/${id}/edit`, {name});
+            nameEl.textContent = data.name;
+            editing(false);
+        } catch (err) { alert(err.message); }
+    }
+
+    btn(".g-edit").addEventListener("click", () => editing(true));
+    btn(".g-cancel").addEventListener("click", () => editing(false));
+    btn(".g-save").addEventListener("click", save);
+    input.addEventListener("keydown", e => {
+        if (e.key === "Enter") save();
+        if (e.key === "Escape") editing(false);
+    });
+
+    btn(".g-del").addEventListener("click", async () => {
+        const n = Number(row.dataset.count || 0);
+        const msg = `"${nameEl.textContent}" genre-ийг устгах уу?` +
+            (n ? `\n${n} анимэгаас энэ genre хасагдана.` : "");
+        if (!confirm(msg)) return;
+        try {
+            await api(`/api/admin/genres/${id}/delete`);
+            row.remove();
+        } catch (err) { alert(err.message); }
+    });
+});
+</script>
+</body>
+</html>
