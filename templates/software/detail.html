@@ -8,6 +8,7 @@
     <title>{{ item.title }} | Software</title>
     <meta name="description" content="{{ (item.description or item.title)[:150] }}">
     <script src="https://cdn.tailwindcss.com"></script>
+    {% include "_analytics.html" %}
 </head>
 
 <body class="bg-slate-950 text-white">

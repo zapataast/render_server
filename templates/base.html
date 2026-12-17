@@ -6,6 +6,7 @@
   <title>{% block title %}Render App{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
+    {% include "_analytics.html" %}
 </head>
 <body>{% block body %}{% endblock %}</body>
 </html>
