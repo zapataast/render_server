@@ -61,8 +61,18 @@ app.config["SESSION_MONGODB_DB"] = MONGO_DB_NAME
 app.config["SESSION_MONGODB_COLLECT"] = "flask_sessions"
 
 app.config["SESSION_PERMANENT"] = True
-app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=2)
-# Хүсэлт бүрт хугацааг сунгахгүй — нэвтэрснээс хойш 2 хоногт салгана (доорх hook)
+# Session-ий хугацаа:
+#   - нэвтэрснээс хойш SESSION_BASE_DAYS (2) хоногт салгана
+#   - анги худалдан авах бүрт үлдсэн хугацаан дээр PURCHASE_SESSION_BONUS_DAYS (3) хоног нэмнэ
+#   - гэхдээ одооноос SESSION_MAX_DAYS (30) хоногоос хэтрэхгүй
+# Бодит хугацааг session["expires_at"]-аар доорх hook шалгана. Cookie / Mongo-гийн
+# PERMANENT_SESSION_LIFETIME нь зөвхөн дээд хязгаар.
+SESSION_BASE_DAYS = 2
+PURCHASE_SESSION_BONUS_DAYS = 3
+SESSION_MAX_DAYS = 30
+PURCHASE_SESSION_BONUS_SINCE = datetime(2026, 12, 21)   # UTC; үүнээс өмнө төлсөнд сунгалтгүй
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=SESSION_MAX_DAYS)
+# Хүсэлт бүрт хугацааг сунгахгүй (доорх hook)
 app.config["SESSION_REFRESH_EACH_REQUEST"] = False
 
 app.config["SECRET_KEY"] = os.getenv("FLASK_SECRET_KEY",'1234qwerasdfzxcvuiop')
@@ -78,7 +88,7 @@ Session(app)
 
 @app.before_request
 def enforce_absolute_session_lifetime():
-    """Нэвтэрснээс хойш PERMANENT_SESSION_LIFETIME өнгөрвөл идэвхтэй байсан ч салгана."""
+    """session["expires_at"] өнгөрвөл идэвхтэй байсан ч салгана."""
     if not session.get("user_id"):
         return
     now = time.time()
@@ -86,10 +96,37 @@ def enforce_absolute_session_lifetime():
     if not login_at:
         # Бүх login session.clear() хийгээд user_id тавьдаг тул энэ нь нэвтэрсний дараах
         # анхны хүсэлт (эсвэл энэ өөрчлөлтөөс өмнөх хуучин session — тэр мөчөөс тоолно)
-        session["login_at"] = now
-        return
-    if now - float(login_at) > app.permanent_session_lifetime.total_seconds():
+        session["login_at"] = login_at = now
+    expires_at = session.get("expires_at")
+    if not expires_at:
+        expires_at = float(login_at) + SESSION_BASE_DAYS * 86400
+        session["expires_at"] = expires_at
+    if now > float(expires_at):
         session.clear()   # login_required / get_current_user нэвтрэх хуудас руу илгээнэ
+
+
+def extend_session_for_purchase(purchase_id):
+    """
+    Төлөгдсөн худалдан авалт бүрт одоогийн session-ийг PURCHASE_SESSION_BONUS_DAYS
+    хоногоор сунгана (одооноос SESSION_MAX_DAYS хүртэл). Нэг худалдан авалт нэг л удаа
+    тооцогдоно — purchases.session_extended тэмдгийг атомаар авна.
+    """
+    if not purchase_id or not session.get("user_id"):
+        return
+    claimed = purchases_collection.update_one(
+        {"_id": purchase_id, "status": "paid",
+         # Энэ боломж нэмэгдэхээс өмнөх худалдан авалтад сунгалт өгөхгүй
+         "paid_at": {"$gte": PURCHASE_SESSION_BONUS_SINCE},
+         "user_id": {"$in": _id_variants(session["user_id"])},
+         "session_extended": {"$ne": True}},
+        {"$set": {"session_extended": True}},
+    )
+    if not claimed.modified_count:
+        return
+    now = time.time()
+    current = float(session.get("expires_at") or now)
+    session["expires_at"] = min(max(current, now) + PURCHASE_SESSION_BONUS_DAYS * 86400,
+                                now + SESSION_MAX_DAYS * 86400)
 PROFILE_IMAGE_MAX_MB = 5
 AVATAR_DIR = os.path.join(app.static_folder, "avatars")
 _IMG_EXT = (".webp", ".png", ".jpg", ".jpeg")
@@ -3841,7 +3878,9 @@ def payment(video_id):
         return jsonify({"error": "Энэ анги үнэгүй."}), 400
 
     # Аль хэдийн авсан бол дахин нэхэмжлэх үүсгэхгүй
-    if find_active_purchase(user_id, video_id):
+    active = find_active_purchase(user_id, video_id)
+    if active:
+        extend_session_for_purchase(active["_id"])   # өмнө нь тооцогдсон бол юу ч хийхгүй
         return jsonify({"status": "paid", "video_id": str(video_id)}), 200
 
     pending = purchases_collection.find_one({
@@ -3862,6 +3901,7 @@ def payment(video_id):
     old_status = invoice_status(pending) if old_invid else None
     if old_status == "paid":
         mark_purchase_paid(pending["_id"])
+        extend_session_for_purchase(pending["_id"])
         return jsonify({"status": "paid", "video_id": str(video_id)}), 200
 
     chars = "ABCDEF123456789"
@@ -3998,6 +4038,8 @@ def check_payment(msg):
         return jsonify({"error": "Төлбөр олдсонгүй"}), 404
 
     if purchase.get("status") == "paid":
+        # Background-аар (цуцлах шалгалт г.м.) paid болсон бол энд сунгана
+        extend_session_for_purchase(purchase["_id"])
         return jsonify({
             "status": "paid",
             "video_id": str(purchase["video_id"])
@@ -4016,6 +4058,7 @@ def check_payment(msg):
 
     if pl_status == "paid":
         mark_purchase_paid(purchase["_id"])
+        extend_session_for_purchase(purchase["_id"])
 
         return jsonify({
             "status": "paid",

@@ -58,6 +58,7 @@ body {
 }
 .report-msg { min-height: 18px; font-size: 13px; margin-bottom: 8px; color: #dc2626; }
 .report-msg.ok { color: #16a34a; }
+.next-count { font-size: 56px; font-weight: 900; line-height: 1; text-align: center; margin: 14px 0 6px; }
  </style>
     {% include "_analytics.html" %}
 </head>
@@ -73,6 +74,19 @@ body {
         </div>
     </div>
 </div>
+{% if next_video %}
+<div id="nextModal" class="resume-modal" role="dialog" aria-modal="true">
+    <div class="resume-box">
+        <h3>Дараагийн анги руу шилжиж байна</h3>
+        <p><b>{{ next_video.episode_number }}-р анги</b>{% if next_video.title %} · {{ next_video.title }}{% endif %}</p>
+        <div id="nextCount" class="next-count">5</div>
+        <div class="resume-actions">
+            <button type="button" id="nextCancel" class="btn-ghost">Болих</button>
+            <button type="button" id="nextGo" class="btn-primary">Одоо үзэх</button>
+        </div>
+    </div>
+</div>
+{% endif %}
 <div id="reportModal" class="resume-modal" role="dialog" aria-modal="true">
     <div class="resume-box report-box">
         <h3>Алдаа мэдээлэх</h3>
@@ -532,6 +546,8 @@ body {
         const rm = document.getElementById('resumeModal');
         if (rm && rm.classList.contains('show')) return;
         if (document.getElementById('reportModal').classList.contains('show')) return;
+        const nm = document.getElementById('nextModal');
+        if (nm && nm.classList.contains('show')) return;
 
         e.preventDefault();   // Space-ээр хуудас доош гүйхгүй
         if (isSpace) {
@@ -592,6 +608,52 @@ body {
             }
         });
     })();
+
+    // ===== Дуусахад дараагийн анги руу 5 секундын дараа шилжинэ =====
+    // Хэрэглэгч ямар нэг товч дарвал (гар, хулгана, хүрэлт) болино.
+    {% if next_video %}
+    (() => {
+        const NEXT_URL = {{ url_for('watch_video', video_id=next_video._id)|tojson }};
+        const modal = document.getElementById('nextModal');
+        const countEl = document.getElementById('nextCount');
+        let timer = null;
+
+        const go = () => { stop(); window.location.href = NEXT_URL; };
+        function stop() {
+            clearInterval(timer);
+            timer = null;
+            modal.classList.remove('show');
+            ['keydown', 'pointerdown'].forEach(ev => document.removeEventListener(ev, onInput, true));
+        }
+        function onInput(e) {
+            if (e.target && e.target.closest && e.target.closest('#nextGo')) return;   // "Одоо үзэх"
+            e.preventDefault();
+            e.stopPropagation();
+            stop();
+        }
+
+        video.addEventListener('ended', () => {
+            if (timer) return;
+            // Fullscreen-д popup харагдахгүй тул гарна (дараагийн хуудас ачаалахад ч гардаг)
+            try { if (player.fullscreen && player.fullscreen.active) player.fullscreen.exit(); } catch (e) {}
+            let n = 5;
+            countEl.textContent = n;
+            modal.classList.add('show');
+            // Дуусгасан товч/хүрэлт шууд болиулахгүйн тулд дараагийн tick-ээс сонсоно
+            setTimeout(() => {
+                ['keydown', 'pointerdown'].forEach(ev => document.addEventListener(ev, onInput, true));
+            }, 0);
+            timer = setInterval(() => {
+                n -= 1;
+                if (n <= 0) { go(); return; }
+                countEl.textContent = n;
+            }, 1000);
+        });
+
+        document.getElementById('nextGo').addEventListener('click', go);
+        document.getElementById('nextCancel').addEventListener('click', stop);
+    })();
+    {% endif %}
 
     // Android: fullscreen-д ороход хэвтээ байрлалд түгжинэ, гарахад суллана
     player.on('enterfullscreen', () => {
