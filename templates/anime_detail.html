@@ -147,6 +147,20 @@
                 </div>
                 {% endif %}
 
+                {% if anime.producers %}
+                <div>
+                    <span class="text-slate-500">Producer:</span>
+                    {{ anime.producers }}
+                </div>
+                {% endif %}
+
+                {% if anime.writers %}
+                <div>
+                    <span class="text-slate-500">Writer:</span>
+                    {{ anime.writers }}
+                </div>
+                {% endif %}
+
                 {% if anime.premiered %}
                 <div>
                     <span class="text-slate-500">Premiered:</span>

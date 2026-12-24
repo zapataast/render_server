@@ -431,6 +431,7 @@ def serialize_anime(anime):
         "premiered": anime.get("premiered", ""),
         "broadcast": anime.get("broadcast", ""),
         "producers": anime.get("producers", ""),
+        "writers": anime.get("writers", ""),
         "licensors": anime.get("licensors", ""),
         "studios": anime.get("studios", ""),
 
@@ -4630,6 +4631,10 @@ def api_anime_create():
                 data.get("producers") or ""
             ).strip(),
 
+            "writers": (
+                data.get("writers") or ""
+            ).strip(),
+
             "licensors": (
                 data.get("licensors") or ""
             ).strip(),
@@ -4804,6 +4809,10 @@ def api_anime_update(anime_id):
 
             "producers": (
                 data.get("producers") or ""
+            ).strip(),
+
+            "writers": (
+                data.get("writers") or ""
             ).strip(),
 
             "licensors": (

@@ -456,6 +456,26 @@
                             "
                         >
                     </div>
+                    <!-- WRITERS -->
+                    <div>
+                        <label
+                            class="block text-sm font-semibold mb-2"
+                        >
+                            Writers
+                        </label>
+                        <input
+                            id="writers"
+                            type="text"
+                            placeholder="Зохиолч (олон бол таслалаар)"
+                            class="
+                                w-full
+                                border
+                                rounded-xl
+                                px-4
+                                py-3
+                            "
+                        >
+                    </div>
                     <!-- LICENSORS -->
                     <div>
                         <label
@@ -799,6 +819,7 @@ function copyFromAnime(source) {
     document.getElementById('age-rating').value = source.age_rating || 'all';
     document.getElementById('studios').value = source.studios || '';
     document.getElementById('producers').value = source.producers || '';
+    document.getElementById('writers').value = source.writers || '';
     document.getElementById('broadcast').value = source.broadcast || '';
     document.getElementById('licensors').value = source.licensors || '';
     document.getElementById('description').value = source.description || '';
@@ -1056,6 +1077,10 @@ form.addEventListener(
             producers:
                 document.getElementById(
                     'producers'
+                ).value,
+            writers:
+                document.getElementById(
+                    'writers'
                 ).value,
             licensors:
                 document.getElementById(
@@ -1386,6 +1411,10 @@ function editAnime(id) {
         'producers'
     ).value =
         anime.producers || '';
+    document.getElementById(
+        'writers'
+    ).value =
+        anime.writers || '';
     document.getElementById(
         'licensors'
     ).value =

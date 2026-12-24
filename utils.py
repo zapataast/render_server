@@ -664,6 +664,11 @@ def send_anime_info_to_mongodb(metadata,anime_collection):
                 ""
             ).strip(),
 
+            "writers": metadata.get(
+                "writers",
+                ""
+            ).strip(),
+
             "licensors": metadata.get(
                 "licensors",
                 ""
