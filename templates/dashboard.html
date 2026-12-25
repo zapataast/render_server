@@ -788,7 +788,7 @@ Dashboard
                 </span>
 
                 <span class="info-value">
-                    {{ user.email or "Оруулаагүй" }}
+                    {{ user.email or "Оруулаагүй" }}{% if user.email %}{{ " ✓" if user.email_verified_at else " (баталгаажаагүй)" }}{% endif %}
                 </span>
 
             </div>

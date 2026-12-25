@@ -67,7 +67,7 @@ app.config["SESSION_PERMANENT"] = True
 #   - гэхдээ одооноос SESSION_MAX_DAYS (30) хоногоос хэтрэхгүй
 # Бодит хугацааг session["expires_at"]-аар доорх hook шалгана. Cookie / Mongo-гийн
 # PERMANENT_SESSION_LIFETIME нь зөвхөн дээд хязгаар.
-SESSION_BASE_DAYS = 2
+SESSION_BASE_DAYS = 4
 PURCHASE_SESSION_BONUS_DAYS = 3
 SESSION_MAX_DAYS = 30
 PURCHASE_SESSION_BONUS_SINCE = datetime(2026, 12, 21)   # UTC; үүнээс өмнө төлсөнд сунгалтгүй
@@ -1323,15 +1323,20 @@ def auth_user_pin():
 
     _upin_fails.pop(ip_key, None)
     _upin_fails.pop(phone_key, None)
+    _start_user_session(user)
+    return redirect(url_for("home"))
+
+
+def _start_user_session(user):
+    """PIN-ээр (утас эсвэл email) нэвтэрсэн хэрэглэгчийн session-ийг шинээр үүсгэнэ."""
     session.clear()
     session.permanent = True
     session["user_id"] = str(user["_id"])
     session["user_name"] = user.get("nickname", "Anonymous")
-    session["phone"] = phone
+    session["phone"] = user.get("phone")
     session["authenticated"] = True
     session["login_at"] = time.time()
     users_collection.update_one({"_id": user["_id"]}, {"$set": {"last_login_at": utcnow()}})
-    return redirect(url_for("home"))
 
 
 @app.post("/api/admin/users/<user_id>/pin")
@@ -3121,17 +3126,13 @@ def profile():
     user = current_user()
 
     if request.method == "POST":
+        # Email-ийг энд өөрчлөхгүй — зөвхөн /profile/email/* (код баталгаажуулалт)-аар
         nickname = (request.form.get("nickname") or "").strip()
-        email = (request.form.get("email") or "").strip().lower()
         birthdate = (request.form.get("birthdate") or "").strip()
         bio = (request.form.get("bio") or "").strip()
 
         if not 2 <= len(nickname) <= 50:
             flash("Nickname 2-50 тэмдэгт байна.", "danger")
-            return redirect(url_for("profile"))
-
-        if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-            flash("Email буруу байна.", "danger")
             return redirect(url_for("profile"))
 
         if birthdate:
@@ -3156,16 +3157,8 @@ def profile():
             }
         }
 
-        if email:
-            update["$set"]["email"] = email
-        else:
-            update["$unset"] = {"email": ""}
-
-        try:
-            mongo.db.users.update_one({"_id": user["_id"]}, update)
-            flash("Profile хадгалагдлаа.", "success")
-        except DuplicateKeyError:
-            flash("Энэ email өөр хэрэглэгч дээр бүртгэлтэй байна.", "danger")
+        mongo.db.users.update_one({"_id": user["_id"]}, update)
+        flash("Profile хадгалагдлаа.", "success")
 
         return redirect(url_for("profile"))
     fav_ids = get_user_favorites(user["_id"], limit=60)
@@ -3197,8 +3190,214 @@ def profile():
             "watched_at": h["watched_at"] + timedelta(hours=8),   # Улаанбаатар
         })
 
+    pending = user.get("email_pending") or {}
+    exp = pending.get("expires_at")
+    if isinstance(exp, datetime) and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    pending_email = pending.get("email") if exp and exp > datetime.now(timezone.utc) else None
+
     return render_template("profile.html", user=user, history=history,
-    display_phone=display_phone , favorites=favorites)
+    display_phone=display_phone , favorites=favorites, pending_email=pending_email)
+
+
+# ============================================================
+# EMAIL БАТАЛГААЖУУЛАЛТ — Resend (https://resend.com) HTTP API-аар 6 оронтой код
+# илгээнэ. Env: RESEND_API_KEY, EMAIL_FROM (жишээ: "Nirgee <no-reply@nirgee.tech>").
+# Кодыг hash-лаад users.email_pending-д хадгална; зөв оруулбал users.email,
+# users.email_verified_at болно.
+# ============================================================
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_CODE_TTL = 10 * 60          # код 10 минут хүчинтэй
+EMAIL_RESEND_GAP = 60             # дахин илгээхийн өмнө 60 сек хүлээнэ
+EMAIL_MAX_SENDS_PER_DAY = 5
+EMAIL_MAX_ATTEMPTS = 5            # нэг код дээр буруу оролдлого
+
+
+def send_email_code(to_email, code):
+    api_key = os.getenv("RESEND_API_KEY")
+    sender = os.getenv("EMAIL_FROM")
+    if not api_key or not sender:
+        print("❌ [EMAIL] RESEND_API_KEY / EMAIL_FROM тохируулаагүй")
+        return False
+    html = (
+        '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222">'
+        "<p>Сайн байна уу,</p>"
+        "<p>Nirgee дээр email хаягаа баталгаажуулах код:</p>"
+        f'<p style="font-size:30px;font-weight:bold;letter-spacing:6px">{code}</p>'
+        "<p>Код 10 минут хүчинтэй. Хэрэв та хүсээгүй бол энэ захидлыг үл тоомсорлоно уу.</p>"
+        "</div>"
+    )
+    try:
+        r = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"from": sender, "to": [to_email],
+                  "subject": f"Nirgee баталгаажуулах код: {code}", "html": html},
+            timeout=10,
+        )
+    except requests.RequestException as e:
+        print("❌ [EMAIL] send failed:", repr(e))
+        return False
+    if r.status_code >= 300:
+        print("❌ [EMAIL] send failed:", r.status_code, r.text[:300])
+        return False
+    return True
+
+
+@app.post("/profile/email/send")
+@login_required
+def profile_email_send():
+    user = current_user()
+    email = str((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 254:
+        return jsonify({"ok": False, "error": "Email хаяг буруу байна."}), 400
+    if email == (user.get("email") or "") and user.get("email_verified_at"):
+        return jsonify({"ok": False, "error": "Энэ email аль хэдийн баталгаажсан."}), 400
+    if users_collection.find_one({"email": email, "_id": {"$ne": user["_id"]}}, {"_id": 1}):
+        return jsonify({"ok": False, "error": "Энэ email өөр хэрэглэгч дээр бүртгэлтэй байна."}), 409
+
+    now = datetime.now(timezone.utc)
+    pending = user.get("email_pending") or {}
+    sent_at = pending.get("sent_at")
+    if isinstance(sent_at, datetime):
+        sent_at = sent_at if sent_at.tzinfo else sent_at.replace(tzinfo=timezone.utc)
+        wait = EMAIL_RESEND_GAP - (now - sent_at).total_seconds()
+        if wait > 0:
+            return jsonify({"ok": False, "error": f"{int(wait) + 1} секундын дараа дахин илгээнэ үү."}), 429
+
+    # Өдрийн илгээлтийн тоо (Улаанбаатарын өдрөөр)
+    today = (now + timedelta(hours=8)).strftime("%Y-%m-%d")
+    sends_today = pending.get("sends", 0) if pending.get("day") == today else 0
+    if sends_today >= EMAIL_MAX_SENDS_PER_DAY:
+        return jsonify({"ok": False, "error": "Өнөөдрийн илгээх хязгаар дууслаа. Маргааш дахин оролдоно уу."}), 429
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    if not send_email_code(email, code):
+        return jsonify({"ok": False, "error": "Email илгээж чадсангүй. Дараа дахин оролдоно уу."}), 502
+
+    users_collection.update_one({"_id": user["_id"]}, {"$set": {"email_pending": {
+        "email": email,
+        "code_hash": generate_password_hash(code),
+        "expires_at": now + timedelta(seconds=EMAIL_CODE_TTL),
+        "sent_at": now,
+        "attempts": 0,
+        "day": today,
+        "sends": sends_today + 1,
+    }}})
+    return jsonify({"ok": True, "email": email})
+
+
+@app.post("/profile/email/verify")
+@login_required
+def profile_email_verify():
+    user = current_user()
+    code = str((request.get_json(silent=True) or {}).get("code") or "").strip()
+    pending = user.get("email_pending") or {}
+    exp = pending.get("expires_at")
+    if isinstance(exp, datetime) and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if not pending.get("code_hash") or not exp or exp < datetime.now(timezone.utc):
+        return jsonify({"ok": False, "error": "Кодын хугацаа дууссан. Дахин илгээнэ үү."}), 400
+    if pending.get("attempts", 0) >= EMAIL_MAX_ATTEMPTS:
+        return jsonify({"ok": False, "error": "Олон удаа буруу оруулсан. Шинэ код авна уу."}), 429
+
+    if not check_password_hash(pending["code_hash"], code):
+        users_collection.update_one({"_id": user["_id"]}, {"$inc": {"email_pending.attempts": 1}})
+        return jsonify({"ok": False, "error": "Код буруу байна."}), 400
+
+    try:
+        users_collection.update_one(
+            {"_id": user["_id"]},
+            {"$set": {"email": pending["email"], "email_verified_at": datetime.now(timezone.utc)},
+             "$unset": {"email_pending": ""}},
+        )
+    except DuplicateKeyError:
+        return jsonify({"ok": False, "error": "Энэ email өөр хэрэглэгч дээр бүртгэлтэй байна."}), 409
+    return jsonify({"ok": True, "email": pending["email"]})
+
+
+@app.post("/profile/email/remove")
+@login_required
+def profile_email_remove():
+    user = current_user()
+    users_collection.update_one(
+        {"_id": user["_id"]},
+        {"$unset": {"email": "", "email_verified_at": "", "email_pending": "",
+                    "email_pin_hash": "", "email_pin_set_at": ""}},
+    )
+    return jsonify({"ok": True})
+
+
+# ============================================================
+# EMAIL + PIN НЭВТРЭЛТ — email баталгаажуулсан хэрэглэгч profile дээрээ 6 оронтой
+# PIN үүсгэнэ (users.email_pin_hash). Дараа нь login хуудасны "Email" табаар
+# email + PIN-ээр нэвтэрнэ. Утасны нэвтрэлт (verify.mn / admin PIN) өөрчлөгдөхгүй.
+# PIN-ээ мартвал утсаараа нэвтэрч profile дээрээ шинээр тохируулна.
+# ============================================================
+EMAIL_PIN_RE = re.compile(r"^\d{6}$")
+
+
+@app.post("/profile/email/pin")
+@login_required
+def profile_email_pin():
+    user = current_user()
+    if not (user.get("email") and user.get("email_verified_at")):
+        return jsonify({"ok": False, "error": "Эхлээд email хаягаа баталгаажуулна уу."}), 400
+    pin = str((request.get_json(silent=True) or {}).get("pin") or "").strip()
+    if not EMAIL_PIN_RE.match(pin):
+        return jsonify({"ok": False, "error": "PIN яг 6 оронтой тоо байна."}), 400
+    if len(set(pin)) == 1 or pin in ("123456", "654321", "012345", "123123"):
+        return jsonify({"ok": False, "error": "Хэт амархан PIN байна. Өөр PIN сонгоно уу."}), 400
+    users_collection.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"email_pin_hash": generate_password_hash(pin), "email_pin_set_at": utcnow()}},
+    )
+    return jsonify({"ok": True})
+
+
+@app.post("/profile/email/pin/remove")
+@login_required
+def profile_email_pin_remove():
+    user = current_user()
+    users_collection.update_one({"_id": user["_id"]},
+                                {"$unset": {"email_pin_hash": "", "email_pin_set_at": ""}})
+    return jsonify({"ok": True})
+
+
+@app.post("/auth/email")
+def auth_email():
+    email = (request.form.get("email") or "").strip().lower()
+    pin = (request.form.get("pin") or "").strip()
+    page = dict(tab="email", email=email)
+    bad = "Email эсвэл PIN код буруу байна."
+    if not EMAIL_RE.match(email) or len(email) > 254 or not EMAIL_PIN_RE.match(pin):
+        return render_template("login.html", **page, error=bad)
+
+    # IP болон email-ээр хоёуланг нь түгжинэ (5 буруу → 10 мин)
+    ip_key, email_key = f"ip:{_pin_client_ip()}", f"email:{email}"
+    left = _upin_locked(ip_key, email_key)
+    if left > 0:
+        return render_template("login.html", **page,
+                               error=f"Олон удаа буруу оруулсан. {int(left // 60) + 1} минутын дараа дахин оролдоно уу.")
+
+    user = users_collection.find_one({
+        "email": email,
+        "email_verified_at": {"$exists": True},
+        "email_pin_hash": {"$exists": True},
+    })
+    try:
+        ok = bool(user) and check_password_hash(user["email_pin_hash"], pin)
+    except Exception:
+        ok = False
+    if not ok:
+        _upin_fail(ip_key, email_key)
+        print(f"⚠️ Email PIN буруу: email={email} ip={ip_key[3:]}")
+        return render_template("login.html", **page, error=bad)
+
+    _upin_fails.pop(ip_key, None)
+    _upin_fails.pop(email_key, None)
+    _start_user_session(user)
+    return redirect(url_for("home"))
 
 
 @app.post("/profile/image")

@@ -59,13 +59,175 @@ body { font-family: "NataSans", Arial, sans-serif; font-weight: 500; }
       <form method="post">
         <label>Утас</label><div class="readonly">+976 {{ display_phone(user.phone) }}</div>
         <label>Nickname</label><input name="nickname" value="{{ user.nickname }}" maxlength="50" required>
-        <label>Email</label><input type="email" name="email" value="{{ user.email or '' }}" placeholder="name@example.com">
         <label>Төрсөн огноо</label><input type="date" name="birthdate" value="{{ user.birthdate or '' }}">
         <label>Bio</label><textarea name="bio" maxlength="500" rows="5">{{ user.bio or '' }}</textarea>
         <button>Хадгалах</button>
       </form>
     </section>
   </div>
+
+  <section class="card wide" id="email-card">
+    <h2>✉ Email баталгаажуулалт</h2>
+
+    {% if user.email and user.email_verified_at %}
+    <div id="em-current" class="em-row">
+      <span class="em-addr">{{ user.email }}</span>
+      <span class="em-badge ok">✓ Баталгаажсан</span>
+      <button type="button" class="em-link" id="em-change">Өөрчлөх</button>
+      <button type="button" class="em-link danger-text" id="em-remove">Устгах</button>
+    </div>
+    {% elif user.email %}
+    <div class="em-row">
+      <span class="em-addr">{{ user.email }}</span>
+      <span class="em-badge warn">Баталгаажаагүй</span>
+    </div>
+    {% endif %}
+
+    <div id="em-step1" {% if user.email and user.email_verified_at %}hidden{% endif %}>
+      <label>Email хаяг</label>
+      <div class="em-inline">
+        <input type="email" id="em-input" placeholder="name@example.com" maxlength="254"
+               value="{{ pending_email or (user.email if not user.email_verified_at else '') or '' }}">
+        <button type="button" id="em-send">Код илгээх</button>
+      </div>
+    </div>
+
+    <div id="em-step2" {% if not pending_email %}hidden{% endif %}>
+      <p class="muted">
+        <b id="em-sent-to">{{ pending_email or '' }}</b> хаяг руу 6 оронтой код илгээлээ (10 минут хүчинтэй).
+        Spam хавтсаа ч шалгаарай.
+      </p>
+      <div class="em-inline">
+        <input type="text" id="em-code" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code">
+        <button type="button" id="em-verify">Баталгаажуулах</button>
+      </div>
+    </div>
+
+    <div id="em-msg" class="em-msg"></div>
+
+    <div class="em-pin">
+      <h3>🔐 Email-ээр нэвтрэх PIN</h3>
+    {% if not (user.email and user.email_verified_at) %}
+      <p class="muted">
+        Эхлээд дээрх хэсэгт email хаягаа кодоор баталгаажуулна уу. Баталгаажсаны дараа
+        энд 6 оронтой PIN үүсгээд login хуудсанд email + PIN-ээр нэвтэрч болно.
+      </p>
+    </div>
+    {% else %}
+      {% if user.email_pin_hash %}
+      <p class="muted">
+        <span class="em-badge ok">Идэвхтэй</span>
+        Login хуудасны <b>Email</b> табаар <b>{{ user.email }}</b> + PIN-ээр нэвтэрч болно.
+      </p>
+      {% else %}
+      <p class="muted">6 оронтой PIN үүсгэвэл login хуудсанд email + PIN-ээр нэвтэрч болно.</p>
+      {% endif %}
+      <div class="em-inline">
+        <input type="password" id="pin-new" inputmode="numeric" maxlength="6" placeholder="Шинэ PIN (6 орон)" autocomplete="new-password">
+        <input type="password" id="pin-new2" inputmode="numeric" maxlength="6" placeholder="PIN давтах" autocomplete="new-password">
+        <button type="button" id="pin-save">{{ 'PIN солих' if user.email_pin_hash else 'PIN үүсгэх' }}</button>
+      </div>
+      {% if user.email_pin_hash %}
+      <button type="button" class="em-link danger-text" id="pin-remove" style="margin-top:8px">PIN устгах (email нэвтрэлт хаах)</button>
+      {% endif %}
+      <div id="pin-msg" class="em-msg"></div>
+    </div>
+    {% endif %}{# email verified #}
+  </section>
+
+  <style>
+    .em-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:12px; }
+    .em-addr { font-weight:700; }
+    .em-badge { font-size:12px; padding:3px 9px; border-radius:999px; }
+    .em-badge.ok { background:rgba(34,197,94,.15); color:#4ade80; }
+    .em-badge.warn { background:rgba(245,158,11,.15); color:#fbbf24; }
+    .em-link { background:none; border:0; padding:0; color:#818cf8; cursor:pointer; font-size:14px; width:auto; }
+    .em-link.danger-text { color:#f87171; }
+    .em-inline { display:flex; gap:8px; flex-wrap:wrap; }
+    .em-inline input { flex:1 1 220px; margin:0; }
+    .em-inline button { width:auto; margin:0; }
+    .em-msg { min-height:20px; margin-top:10px; font-size:14px; color:#f87171; }
+    .em-msg.ok { color:#4ade80; }
+    .em-pin { margin-top:18px; padding-top:16px; border-top:1px solid rgba(255,255,255,.08); }
+    .em-pin h3 { margin:0 0 6px; font-size:16px; }
+  </style>
+
+  <script>
+  (() => {
+    const $ = id => document.getElementById(id);
+    const msg = (text, ok) => { $('em-msg').textContent = text || ''; $('em-msg').className = 'em-msg' + (ok ? ' ok' : ''); };
+
+    async function post(url, body) {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body || {}),
+      });
+      let d = {};
+      try { d = await r.json(); } catch (e) {}
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Алдаа гарлаа.');
+      return d;
+    }
+
+    const change = $('em-change');
+    if (change) change.addEventListener('click', () => { $('em-step1').hidden = false; $('em-input').focus(); });
+
+    const remove = $('em-remove');
+    if (remove) remove.addEventListener('click', async () => {
+      if (!confirm('Email хаягаа устгах уу?')) return;
+      try { await post('/profile/email/remove'); location.reload(); } catch (e) { msg(e.message); }
+    });
+
+    $('em-send').addEventListener('click', async () => {
+      const email = $('em-input').value.trim();
+      if (!email) { msg('Email хаягаа оруулна уу.'); return; }
+      $('em-send').disabled = true;
+      msg('Илгээж байна...', true);
+      try {
+        const d = await post('/profile/email/send', {email});
+        $('em-sent-to').textContent = d.email;
+        $('em-step2').hidden = false;
+        $('em-code').value = '';
+        $('em-code').focus();
+        msg('Код илгээлээ.', true);
+      } catch (e) { msg(e.message); }
+      finally { $('em-send').disabled = false; }
+    });
+
+    async function verify() {
+      const code = $('em-code').value.trim();
+      if (!/^\d{6}$/.test(code)) { msg('6 оронтой код оруулна уу.'); return; }
+      $('em-verify').disabled = true;
+      try {
+        await post('/profile/email/verify', {code});
+        msg('Email баталгаажлаа!', true);
+        setTimeout(() => location.reload(), 800);
+      } catch (e) { msg(e.message); $('em-verify').disabled = false; }
+    }
+    $('em-verify').addEventListener('click', verify);
+    $('em-code').addEventListener('keydown', e => { if (e.key === 'Enter') verify(); });
+
+    // Email нэвтрэлтийн PIN
+    const pinMsg = (text, ok) => { $('pin-msg').textContent = text || ''; $('pin-msg').className = 'em-msg' + (ok ? ' ok' : ''); };
+    const pinSave = $('pin-save');
+    if (pinSave) pinSave.addEventListener('click', async () => {
+      const pin = $('pin-new').value.trim(), pin2 = $('pin-new2').value.trim();
+      if (!/^\d{6}$/.test(pin)) { pinMsg('PIN яг 6 оронтой тоо байна.'); return; }
+      if (pin !== pin2) { pinMsg('Давтсан PIN таарахгүй байна.'); return; }
+      pinSave.disabled = true;
+      try {
+        await post('/profile/email/pin', {pin});
+        pinMsg('PIN хадгалагдлаа. Одоо email-ээрээ нэвтэрч болно.', true);
+        setTimeout(() => location.reload(), 1000);
+      } catch (e) { pinMsg(e.message); pinSave.disabled = false; }
+    });
+    const pinRemove = $('pin-remove');
+    if (pinRemove) pinRemove.addEventListener('click', async () => {
+      if (!confirm('Email нэвтрэлтийн PIN-ийг устгах уу?')) return;
+      try { await post('/profile/email/pin/remove'); location.reload(); } catch (e) { pinMsg(e.message); }
+    });
+  })();
+  </script>
 
   <section class="card wide">
     <div class="sec-head">
