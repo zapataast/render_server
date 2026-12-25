@@ -213,6 +213,57 @@
   <!-- энэ section-д өмнө байсан бусад агуулга энд үргэлжилнэ -->
 
 </section>
+<!-- ===================== БАГЦУУД (admin /admin/bundles) ===================== -->
+{% for b in bundles %}
+{# Мөр дүүрэн харагдахаар жагсаалтыг давтаж, дараа нь хоёр дахин залгаж -50% гүйлгэнэ #}
+{% set reps = ((10 // b['items']|length) + 1) if b['items']|length < 10 else 1 %}
+{% set track = b['items'] * reps %}
+<section class="max-w-7xl mx-auto px-5 pt-10 pb-4">
+    <div class="mb-5">
+        <h2 class="text-2xl md:text-3xl font-bold text-white">{{ b.title }}</h2>
+        {% if b.description %}
+        <p class="text-slate-300 text-sm md:text-base mt-3 leading-relaxed whitespace-pre-line max-w-4xl">{{ b.description }}</p>
+        {% endif %}
+    </div>
+
+    <div class="bundle-marquee relative overflow-hidden rounded-2xl">
+        <div class="bundle-track flex gap-4 w-max" style="--dur: {{ [track|length * 4, 20]|max }}s">
+            {% for loop_i in range(2) %}
+            {% for a in track %}
+            <a href="/anime/{{ a.id }}" class="group shrink-0 w-36 sm:w-44" {% if loop_i == 1 %}aria-hidden="true" tabindex="-1"{% endif %}>
+                <div class="aspect-[2/3] bg-slate-800 rounded-xl overflow-hidden border border-slate-800 group-hover:border-indigo-500 transition">
+                    {% if a.image_url %}
+                    <img src="{{ a.image_url }}" alt="{{ a.name }}" loading="lazy"
+                         class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+                    {% else %}
+                    <div class="w-full h-full flex items-center justify-center text-4xl">🎬</div>
+                    {% endif %}
+                </div>
+                <div class="mt-2 text-sm font-semibold text-white line-clamp-2 group-hover:text-indigo-400 transition">
+                    {{ a.name_mn or a.name }}
+                </div>
+            </a>
+            {% endfor %}
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% endfor %}
+<style>
+    .bundle-marquee {
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+                mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+    }
+    .bundle-track { animation: bundle-scroll var(--dur, 40s) linear infinite; }
+    .bundle-marquee:hover .bundle-track,
+    .bundle-marquee:focus-within .bundle-track { animation-play-state: paused; }
+    @keyframes bundle-scroll { from { transform: translateX(0); } to { transform: translateX(calc(-50% - 0.5rem)); } }
+    @media (prefers-reduced-motion: reduce) {
+        .bundle-track { animation: none; }
+        .bundle-marquee { overflow-x: auto; }
+    }
+</style>
+
 <!-- ===================== LATEST EPISODES ===================== -->
 {% if latest_episodes %}
 <section class="max-w-7xl mx-auto px-5 pt-10 pb-4">

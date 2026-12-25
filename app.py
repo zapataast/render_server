@@ -197,6 +197,7 @@ purchases_collection = mongo_db['purchases']
 users_collection = mongo_db.users
 genres_collection = mongo_db.genres
 home_slides_collection = mongo_db.home_slides
+bundles_collection = mongo_db.bundles   # admin-ийн багц (жишээ: "Christopher Nolan-ий кинонууд")
 DOWNLOAD_CATEGORIES = {
     "game", "software", "application",
     "document", "ebook", "other"
@@ -2586,6 +2587,164 @@ def admin_genre_delete(genre_id):
     return jsonify({"ok": True, "anime_updated": pulled.modified_count})
 
 
+# ============================================================
+# БАГЦ (bundles) — admin кино/анимэнүүдийг нэг багцад цуглуулна
+# (жишээ: "Christopher Nolan-ий кинонууд"). active=True багцууд home
+# хуудсанд тайлбартайгаа, урсдаг постерын мөр болж харагдана.
+# Doc: {title, description, anime_ids: [ObjectId], active, sequence, created_at}
+# ============================================================
+def _bundle_anime(anime_ids, only_active=True):
+    """anime_ids-ийн дарааллаар анимэ буцаана (устсан/идэвхгүйг алгасна)."""
+    oids = [ObjectId(str(a)) for a in (anime_ids or []) if ObjectId.is_valid(str(a))]
+    if not oids:
+        return []
+    query = {"_id": {"$in": oids}}
+    if only_active:
+        query["active"] = True
+    found = {
+        a["_id"]: a for a in anime_collection.find(
+            query, {"name": 1, "name_mn": 1, "image_url": 1, "anime_type": 1, "active": 1,
+                    "aired_from": 1})
+    }
+    out = []
+    for oid in oids:
+        a = found.get(oid)
+        if a:
+            out.append({
+                "id": str(a["_id"]),
+                "name": a.get("name") or "",
+                "name_mn": a.get("name_mn") or "",
+                "image_url": a.get("image_url") or "",
+                "anime_type": a.get("anime_type") or "",
+                "active": bool(a.get("active")),
+                # Гарч эхэлсэн огноо — admin хуудсанд багцыг огноогоор эрэмбэлэхэд
+                "aired_from": (a["aired_from"].strftime("%Y-%m-%d")
+                               if isinstance(a.get("aired_from"), datetime) else ""),
+            })
+    return out
+
+
+def get_active_bundles():
+    bundles = []
+    for b in bundles_collection.find({"active": True}).sort([("sequence", 1), ("_id", -1)]):
+        items = _bundle_anime(b.get("anime_ids"))
+        if items:
+            bundles.append({
+                "id": str(b["_id"]),
+                "title": b.get("title") or "",
+                "description": b.get("description") or "",
+                "items": items,
+            })
+    return bundles
+
+
+def _bundle_fields_from_request():
+    data = request.get_json(silent=True) or {}
+    title = str(data.get("title") or "").strip()[:120]
+    description = str(data.get("description") or "").strip()[:3000]
+    try:
+        sequence = int(data.get("sequence") or 0)
+    except (TypeError, ValueError):
+        sequence = 0
+    return data, title, description, sequence
+
+
+@app.get("/admin/bundles")
+@admin_required
+def admin_bundles():
+    bundles = []
+    for b in bundles_collection.find().sort([("sequence", 1), ("_id", -1)]):
+        bundles.append({
+            "id": str(b["_id"]),
+            "title": b.get("title") or "",
+            "description": b.get("description") or "",
+            "active": bool(b.get("active")),
+            "sequence": b.get("sequence") or 0,
+            "items": _bundle_anime(b.get("anime_ids"), only_active=False),
+        })
+    return render_template("admin_bundles.html", bundles=bundles)
+
+
+@app.get("/api/admin/bundles/search-anime")
+@admin_required
+def admin_bundle_search_anime():
+    q = (request.args.get("q") or "").strip()[:60]
+    query = {}
+    if q:
+        pattern = {"$regex": re.escape(q), "$options": "i"}
+        query["$or"] = [{"name": pattern}, {"name_mn": pattern}]
+    docs = anime_collection.find(
+        query, {"name": 1, "name_mn": 1, "image_url": 1, "anime_type": 1, "active": 1}
+    ).sort([("created_at", -1), ("_id", -1)]).limit(20)
+    return jsonify({"ok": True, "items": [{
+        "id": str(a["_id"]),
+        "name": a.get("name") or "",
+        "name_mn": a.get("name_mn") or "",
+        "image_url": a.get("image_url") or "",
+        "anime_type": a.get("anime_type") or "",
+        "active": bool(a.get("active")),
+    } for a in docs]})
+
+
+@app.post("/api/admin/bundles")
+@admin_required
+def admin_bundle_create():
+    _, title, description, sequence = _bundle_fields_from_request()
+    if not title:
+        return jsonify({"ok": False, "error": "Багцын нэр оруулна уу."}), 400
+    result = bundles_collection.insert_one({
+        "title": title, "description": description, "sequence": sequence,
+        "anime_ids": [], "active": False, "created_at": utcnow(),
+    })
+    return jsonify({"ok": True, "id": str(result.inserted_id)})
+
+
+@app.post("/api/admin/bundles/<bundle_id>/edit")
+@admin_required
+def admin_bundle_edit(bundle_id):
+    if not ObjectId.is_valid(bundle_id):
+        return jsonify({"ok": False, "error": "Буруу ID"}), 400
+    data, title, description, sequence = _bundle_fields_from_request()
+    if not title:
+        return jsonify({"ok": False, "error": "Багцын нэр оруулна уу."}), 400
+    update = {"title": title, "description": description, "sequence": sequence,
+              "updated_at": utcnow()}
+    if "anime_ids" in data:
+        ids = []
+        for a in data.get("anime_ids") or []:
+            if ObjectId.is_valid(str(a)) and ObjectId(str(a)) not in ids:
+                ids.append(ObjectId(str(a)))
+        update["anime_ids"] = ids
+    result = bundles_collection.update_one({"_id": ObjectId(bundle_id)}, {"$set": update})
+    if not result.matched_count:
+        return jsonify({"ok": False, "error": "Багц олдсонгүй."}), 404
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/bundles/<bundle_id>/active")
+@admin_required
+def admin_bundle_active(bundle_id):
+    if not ObjectId.is_valid(bundle_id):
+        return jsonify({"ok": False, "error": "Буруу ID"}), 400
+    active = bool((request.get_json(silent=True) or {}).get("active"))
+    result = bundles_collection.update_one(
+        {"_id": ObjectId(bundle_id)}, {"$set": {"active": active, "updated_at": utcnow()}})
+    if not result.matched_count:
+        return jsonify({"ok": False, "error": "Багц олдсонгүй."}), 404
+    return jsonify({"ok": True, "active": active})
+
+
+@app.post("/api/admin/bundles/<bundle_id>/delete")
+@admin_required
+def admin_bundle_delete(bundle_id):
+    if not ObjectId.is_valid(bundle_id):
+        return jsonify({"ok": False, "error": "Буруу ID"}), 400
+    result = bundles_collection.delete_one({"_id": ObjectId(bundle_id)})
+    if not result.deleted_count:
+        return jsonify({"ok": False, "error": "Багц олдсонгүй."}), 404
+    return jsonify({"ok": True})
+
+
 @app.post("/api/admin/comments/<int:comment_id>/delete")
 @admin_required
 def admin_comment_delete(comment_id):
@@ -3901,6 +4060,13 @@ def home():
                     }
         except Exception as e:
             print("[continue] failed:", e)
+
+    try:
+        bundles = get_active_bundles()
+    except Exception as e:
+        print("[bundles] failed:", e)
+        bundles = []
+
     return render_template(
         "home.html",
 
@@ -3911,6 +4077,7 @@ def home():
         genres=genres,
         continue_item=continue_item,
         latest_episodes=latest_episodes,
+        bundles=bundles,
         comments=comments,
         display_phone=display_phone,
 

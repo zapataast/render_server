@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Багц</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-4xl mx-auto px-4 py-8">
+
+    <div class="flex items-end justify-between mb-5">
+        <div>
+            <a href="/dashboard"
+               class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-indigo-600 mb-2 transition">
+                ← Dashboard руу буцах
+            </a>
+            <h1 class="text-2xl font-bold">Багц</h1>
+            <p class="text-sm text-slate-500 mt-1">Идэвхтэй багц home хуудсанд тайлбартайгаа, урсдаг мөр болж харагдана.</p>
+        </div>
+        <span class="text-sm text-slate-500">Нийт: {{ bundles|length }}</span>
+    </div>
+
+    <!-- ШИНЭ БАГЦ -->
+    <form id="create-form" class="bg-white border border-slate-200 rounded-2xl p-4 mb-6 space-y-3">
+        <h2 class="font-semibold">+ Шинэ багц</h2>
+        <input id="create-title" type="text" maxlength="120" placeholder="Нэр, жишээ: Christopher Nolan-ий кинонууд" autocomplete="off"
+               class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100">
+        <textarea id="create-desc" rows="3" maxlength="3000" placeholder="Тайлбар (найруулагч / зохиолчийн тухай г.м.)"
+                  class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"></textarea>
+        <button class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-indigo-700">Үүсгэх</button>
+    </form>
+
+    {% for b in bundles %}
+    <section class="bundle bg-white border border-slate-200 rounded-2xl p-4 mb-5" data-id="{{ b.id }}">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div class="flex items-center gap-2">
+                {% if b.active %}
+                <span class="text-xs font-semibold px-2 py-1 rounded-lg bg-emerald-100 text-emerald-700">Идэвхтэй</span>
+                {% else %}
+                <span class="text-xs font-semibold px-2 py-1 rounded-lg bg-slate-100 text-slate-500">Идэвхгүй</span>
+                {% endif %}
+                <span class="text-sm text-slate-500">{{ b['items']|length }} кино</span>
+            </div>
+            <div class="flex gap-2">
+                <button class="b-toggle text-xs px-3 py-1.5 rounded-lg {{ 'border border-slate-200 hover:bg-slate-100' if b.active else 'bg-emerald-600 text-white hover:bg-emerald-700' }}"
+                        data-active="{{ 'true' if b.active else 'false' }}">
+                    {{ 'Идэвхгүй болгох' if b.active else 'Идэвхжүүлэх' }}
+                </button>
+                <button class="b-del text-xs px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100">Устгах</button>
+            </div>
+        </div>
+
+        <div class="grid sm:grid-cols-[1fr_110px] gap-3">
+            <input class="b-title border border-slate-200 rounded-lg px-3 py-2 text-sm font-semibold outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                   type="text" maxlength="120" value="{{ b.title }}" placeholder="Нэр">
+            <input class="b-seq border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                   type="number" value="{{ b.sequence }}" title="Дараалал (бага нь дээр)" placeholder="Дараалал">
+        </div>
+        <textarea class="b-desc mt-3 w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  rows="3" maxlength="3000" placeholder="Тайлбар (найруулагч / зохиолчийн тухай г.м.)">{{ b.description }}</textarea>
+
+        <!-- Багцын кинонууд -->
+        <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <span class="text-slate-500">Эхэлсэн огноогоор эрэмбэлэх:</span>
+            <button type="button" class="b-sort px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100" data-dir="asc">📅 Хуучнаас шинэ</button>
+            <button type="button" class="b-sort px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100" data-dir="desc">📅 Шинээс хуучин</button>
+        </div>
+        <ul class="b-items mt-2 space-y-2">
+            {% for a in b['items'] %}
+            <li class="b-item flex items-center gap-3 border border-slate-100 rounded-lg p-2" data-anime="{{ a.id }}" data-aired="{{ a.aired_from }}">
+                <img src="{{ a.image_url }}" alt="" class="w-9 h-12 object-cover rounded bg-slate-100">
+                <div class="flex-1 min-w-0">
+                    <div class="text-sm font-medium truncate">{{ a.name_mn or a.name }}</div>
+                    <div class="text-xs text-slate-400">{{ a.anime_type }} · {{ a.aired_from or 'огноогүй' }}{% if not a.active %} · <span class="text-amber-600">идэвхгүй (home-д харагдахгүй)</span>{% endif %}</div>
+                </div>
+                <button type="button" class="i-up text-xs px-2 py-1 rounded border border-slate-200 hover:bg-slate-100" title="Дээш">↑</button>
+                <button type="button" class="i-down text-xs px-2 py-1 rounded border border-slate-200 hover:bg-slate-100" title="Доош">↓</button>
+                <button type="button" class="i-rm text-xs px-2 py-1 rounded bg-red-50 text-red-600 hover:bg-red-100">Хасах</button>
+            </li>
+            {% endfor %}
+        </ul>
+
+        <!-- Кино нэмэх -->
+        <div class="relative mt-3">
+            <input class="b-search w-full border border-dashed border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400"
+                   type="text" placeholder="🔍 Кино / анимэ хайж нэмэх..." autocomplete="off">
+            <div class="b-results hidden absolute z-10 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-72 overflow-auto"></div>
+        </div>
+
+        <div class="mt-3 flex items-center gap-3">
+            <button class="b-save bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-indigo-700">Хадгалах</button>
+            <span class="b-msg text-sm"></span>
+        </div>
+    </section>
+    {% else %}
+    <div class="bg-white border border-slate-200 rounded-2xl px-4 py-10 text-center text-slate-400">Багц алга</div>
+    {% endfor %}
+</div>
+
+<script>
+async function api(url, body) {
+    const r = await fetch(url, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {}),
+    });
+    let data = {};
+    try { data = await r.json(); } catch (e) {}
+    if (!r.ok || !data.ok) throw new Error(data.error || "Алдаа гарлаа");
+    return data;
+}
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+document.getElementById("create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = document.getElementById("create-title").value.trim();
+    const description = document.getElementById("create-desc").value.trim();
+    if (!title) return;
+    try {
+        await api("/api/admin/bundles", {title, description});
+        location.reload();
+    } catch (err) { alert(err.message); }
+});
+
+document.querySelectorAll(".bundle").forEach(box => {
+    const id = box.dataset.id;
+    const q = sel => box.querySelector(sel);
+    const list = q(".b-items");
+    const msg = q(".b-msg");
+    const setMsg = (t, ok) => { msg.textContent = t || ""; msg.className = "b-msg text-sm " + (ok ? "text-emerald-600" : "text-amber-600"); };
+    const markDirty = () => setMsg("Хадгалаагүй өөрчлөлт байна.");
+
+    function bindItem(li) {
+        li.querySelector(".i-rm").addEventListener("click", () => { li.remove(); markDirty(); });
+        li.querySelector(".i-up").addEventListener("click", () => {
+            if (li.previousElementSibling) { list.insertBefore(li, li.previousElementSibling); markDirty(); }
+        });
+        li.querySelector(".i-down").addEventListener("click", () => {
+            if (li.nextElementSibling) { list.insertBefore(li.nextElementSibling, li); markDirty(); }
+        });
+    }
+    list.querySelectorAll(".b-item").forEach(bindItem);
+
+    // Эхэлсэн огноогоор (aired_from) эрэмбэлнэ; огноогүй нь хамгийн сүүлд
+    box.querySelectorAll(".b-sort").forEach(btn => btn.addEventListener("click", () => {
+        const dir = btn.dataset.dir === "desc" ? -1 : 1;
+        const items = [...list.querySelectorAll(".b-item")];
+        items.sort((a, b) => {
+            const x = a.dataset.aired || "", y = b.dataset.aired || "";
+            if (!x || !y) return (!x) - (!y);
+            return x < y ? -dir : x > y ? dir : 0;
+        });
+        items.forEach(li => list.appendChild(li));
+        markDirty();
+    }));
+    ["input"].forEach(ev => box.querySelectorAll(".b-title, .b-desc, .b-seq").forEach(el => el.addEventListener(ev, markDirty)));
+
+    // Хайлт
+    const search = q(".b-search");
+    const results = q(".b-results");
+    let timer = null;
+    search.addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            const term = search.value.trim();
+            if (!term) { results.classList.add("hidden"); return; }
+            try {
+                const r = await fetch("/api/admin/bundles/search-anime?q=" + encodeURIComponent(term));
+                const d = await r.json();
+                const have = new Set([...list.querySelectorAll(".b-item")].map(li => li.dataset.anime));
+                results.innerHTML = (d.items || []).map(a => `
+                    <button type="button" class="r-add w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-slate-50 ${have.has(a.id) ? "opacity-40 pointer-events-none" : ""}"
+                            data-a='${esc(JSON.stringify(a))}'>
+                        <img src="${esc(a.image_url)}" alt="" class="w-8 h-11 object-cover rounded bg-slate-100">
+                        <span class="flex-1 min-w-0">
+                            <span class="block text-sm font-medium truncate">${esc(a.name_mn || a.name)}</span>
+                            <span class="block text-xs text-slate-400">${esc(a.anime_type)}${a.active ? "" : " · идэвхгүй"}${have.has(a.id) ? " · нэмэгдсэн" : ""}</span>
+                        </span>
+                    </button>`).join("") || `<div class="px-3 py-3 text-sm text-slate-400">Олдсонгүй</div>`;
+                results.classList.remove("hidden");
+            } catch (err) { console.warn(err); }
+        }, 250);
+    });
+    results.addEventListener("click", e => {
+        const btn = e.target.closest(".r-add");
+        if (!btn) return;
+        const a = JSON.parse(btn.dataset.a);
+        const li = document.createElement("li");
+        li.className = "b-item flex items-center gap-3 border border-slate-100 rounded-lg p-2";
+        li.dataset.anime = a.id;
+        li.dataset.aired = "";   // огноо нь хадгалаад дахин ачаалсны дараа гарна
+        li.innerHTML = `
+            <img src="${esc(a.image_url)}" alt="" class="w-9 h-12 object-cover rounded bg-slate-100">
+            <div class="flex-1 min-w-0">
+                <div class="text-sm font-medium truncate">${esc(a.name_mn || a.name)}</div>
+                <div class="text-xs text-slate-400">${esc(a.anime_type)} · огноо хадгалсны дараа${a.active ? "" : ' · <span class="text-amber-600">идэвхгүй (home-д харагдахгүй)</span>'}</div>
+            </div>
+            <button type="button" class="i-up text-xs px-2 py-1 rounded border border-slate-200 hover:bg-slate-100" title="Дээш">↑</button>
+            <button type="button" class="i-down text-xs px-2 py-1 rounded border border-slate-200 hover:bg-slate-100" title="Доош">↓</button>
+            <button type="button" class="i-rm text-xs px-2 py-1 rounded bg-red-50 text-red-600 hover:bg-red-100">Хасах</button>`;
+        list.appendChild(li);
+        bindItem(li);
+        results.classList.add("hidden");
+        search.value = "";
+        markDirty();
+    });
+    document.addEventListener("click", e => { if (!box.contains(e.target)) results.classList.add("hidden"); });
+
+    q(".b-save").addEventListener("click", async () => {
+        const title = q(".b-title").value.trim();
+        if (!title) { setMsg("Нэр оруулна уу."); return; }
+        try {
+            await api(`/api/admin/bundles/${id}/edit`, {
+                title,
+                description: q(".b-desc").value.trim(),
+                sequence: Number(q(".b-seq").value || 0),
+                anime_ids: [...list.querySelectorAll(".b-item")].map(li => li.dataset.anime),
+            });
+            setMsg("Хадгалагдлаа ✓", true);
+        } catch (err) { setMsg(err.message); }
+    });
+
+    q(".b-toggle").addEventListener("click", async (e) => {
+        const next = e.currentTarget.dataset.active !== "true";
+        if (msg.textContent.startsWith("Хадгалаагүй") &&
+            !confirm("Хадгалаагүй өөрчлөлт алга болно. Үргэлжлүүлэх үү?")) return;
+        try {
+            await api(`/api/admin/bundles/${id}/active`, {active: next});
+            location.reload();
+        } catch (err) { alert(err.message); }
+    });
+
+    q(".b-del").addEventListener("click", async () => {
+        if (!confirm(`"${q(".b-title").value}" багцыг устгах уу? (Кинонууд өөрсдөө устахгүй)`)) return;
+        try {
+            await api(`/api/admin/bundles/${id}/delete`);
+            box.remove();
+        } catch (err) { alert(err.message); }
+    });
+});
+</script>
+</body>
+</html>
