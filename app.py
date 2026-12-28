@@ -2624,9 +2624,54 @@ def _bundle_anime(anime_ids, only_active=True):
     return out
 
 
+# "Сүүлд нэмэгдсэн ангиуд" хэсгийн тохиргоо — шинэ collection үүсгэхгүйн тулд
+# bundles дотор тогтмол string _id-тай нэг doc болгож хадгална. Багцын бүх
+# query-д BUNDLE_ONLY шүүлтүүрээр энэ doc-ийг алгасна.
+LATEST_SETTINGS_ID = "latest_episodes"
+LATEST_LAYOUTS = ("grid", "list")
+LATEST_LIMIT_MIN, LATEST_LIMIT_MAX, LATEST_LIMIT_DEFAULT = 1, 50, 10
+BUNDLE_ONLY = {"_id": {"$type": "objectId"}}
+
+
+def get_latest_settings():
+    doc = bundles_collection.find_one({"_id": LATEST_SETTINGS_ID}) or {}
+    try:
+        limit = int(doc.get("limit") or LATEST_LIMIT_DEFAULT)
+    except (TypeError, ValueError):
+        limit = LATEST_LIMIT_DEFAULT
+    return {
+        "enabled": doc.get("enabled", True),
+        "limit": max(LATEST_LIMIT_MIN, min(LATEST_LIMIT_MAX, limit)),
+        "layout": doc.get("layout") if doc.get("layout") in LATEST_LAYOUTS else "grid",
+    }
+
+
+@app.post("/api/admin/latest-settings")
+@admin_required
+def admin_latest_settings():
+    data = request.get_json(silent=True) or {}
+    try:
+        limit = int(data.get("limit") or LATEST_LIMIT_DEFAULT)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Тоо буруу байна."}), 400
+    if not LATEST_LIMIT_MIN <= limit <= LATEST_LIMIT_MAX:
+        return jsonify({"ok": False,
+                        "error": f"Тоо {LATEST_LIMIT_MIN}-{LATEST_LIMIT_MAX} хооронд байна."}), 400
+    layout = data.get("layout")
+    if layout not in LATEST_LAYOUTS:
+        return jsonify({"ok": False, "error": "Буруу харагдац."}), 400
+    bundles_collection.update_one(
+        {"_id": LATEST_SETTINGS_ID},
+        {"$set": {"enabled": bool(data.get("enabled")), "limit": limit, "layout": layout,
+                  "updated_at": utcnow()}},
+        upsert=True,
+    )
+    return jsonify({"ok": True})
+
+
 def get_active_bundles():
     bundles = []
-    for b in bundles_collection.find({"active": True}).sort([("sequence", 1), ("_id", -1)]):
+    for b in bundles_collection.find({**BUNDLE_ONLY, "active": True}).sort([("sequence", 1), ("_id", -1)]):
         items = _bundle_anime(b.get("anime_ids"))
         if items:
             bundles.append({
@@ -2653,7 +2698,7 @@ def _bundle_fields_from_request():
 @admin_required
 def admin_bundles():
     bundles = []
-    for b in bundles_collection.find().sort([("sequence", 1), ("_id", -1)]):
+    for b in bundles_collection.find(BUNDLE_ONLY).sort([("sequence", 1), ("_id", -1)]):
         bundles.append({
             "id": str(b["_id"]),
             "title": b.get("title") or "",
@@ -2662,7 +2707,9 @@ def admin_bundles():
             "sequence": b.get("sequence") or 0,
             "items": _bundle_anime(b.get("anime_ids"), only_active=False),
         })
-    return render_template("admin_bundles.html", bundles=bundles)
+    return render_template("admin_bundles.html", bundles=bundles,
+                           latest=get_latest_settings(),
+                           latest_min=LATEST_LIMIT_MIN, latest_max=LATEST_LIMIT_MAX)
 
 
 @app.get("/api/admin/bundles/search-anime")
@@ -3980,15 +4027,21 @@ def home():
         for g in genres_collection.find({}, {"name": 1}).sort("name", 1)
     ]
     # ==========================================
-    # LATEST 10 UPLOADED EPISODES
+    # LATEST UPLOADED EPISODES — тоо/харагдацыг /admin/bundles-аас удирдана
     # ==========================================
+    try:
+        latest_settings = get_latest_settings()
+    except Exception as e:
+        print("[latest settings] failed:", e)
+        latest_settings = {"enabled": True, "limit": LATEST_LIMIT_DEFAULT, "layout": "grid"}
 
+    # Идэвхгүй анимэгийн ангиуд доор хасагддаг тул 2 дахин илүү авч, дараа нь таслана
     latest_videos = list(
         videos_collection.find({
             "is_uploaded": True,
             "anime_id": {"$ne": None}
-        }).sort("_id", -1).limit(10)
-    )
+        }).sort("_id", -1).limit(latest_settings["limit"] * 2)
+    ) if latest_settings["enabled"] else []
     # latest video-uudiin anime id-nuud (davhardsan ni negeer)
     anime_ids = set()
     for v in latest_videos:
@@ -4033,6 +4086,8 @@ def home():
             "title": video.get("title", ""),
             "created_at": video["_id"].generation_time,
         })
+        if len(latest_episodes) >= latest_settings["limit"]:
+            break
     end = time.time()
     print(compute_spend_time(start,end, "home page load"))
 
@@ -4077,6 +4132,7 @@ def home():
         genres=genres,
         continue_item=continue_item,
         latest_episodes=latest_episodes,
+        latest_layout=latest_settings["layout"],
         bundles=bundles,
         comments=comments,
         display_phone=display_phone,

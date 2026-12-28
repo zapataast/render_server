@@ -22,6 +22,37 @@
         <span class="text-sm text-slate-500">Нийт: {{ bundles|length }}</span>
     </div>
 
+    <!-- "СҮҮЛД НЭМЭГДСЭН АНГИУД" ТОХИРГОО (багц биш, тусдаа хэсэг) -->
+    <section id="latest-card" class="bg-white border border-slate-200 rounded-2xl p-4 mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <h2 class="font-semibold">🆕 Сүүлд нэмэгдсэн ангиуд</h2>
+            <label class="inline-flex items-center gap-2 text-sm cursor-pointer select-none">
+                <input id="latest-enabled" type="checkbox" class="w-4 h-4 accent-emerald-600" {% if latest.enabled %}checked{% endif %}>
+                Home хуудсанд харуулах
+            </label>
+        </div>
+        <div class="flex flex-wrap items-end gap-4">
+            <label class="text-sm">
+                <span class="block text-slate-500 mb-1">Хамгийн ихдээ ({{ latest_min }}-{{ latest_max }})</span>
+                <input id="latest-limit" type="number" min="{{ latest_min }}" max="{{ latest_max }}" value="{{ latest.limit }}"
+                       class="w-28 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100">
+            </label>
+            <div class="text-sm">
+                <span class="block text-slate-500 mb-1">Харагдац</span>
+                <div class="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                    <label class="px-3 py-2 cursor-pointer has-[:checked]:bg-indigo-600 has-[:checked]:text-white">
+                        <input type="radio" name="latest-layout" value="grid" class="sr-only" {% if latest.layout == 'grid' %}checked{% endif %}> ▦ Grid
+                    </label>
+                    <label class="px-3 py-2 cursor-pointer border-l border-slate-200 has-[:checked]:bg-indigo-600 has-[:checked]:text-white">
+                        <input type="radio" name="latest-layout" value="list" class="sr-only" {% if latest.layout == 'list' %}checked{% endif %}> ☰ List
+                    </label>
+                </div>
+            </div>
+            <button id="latest-save" type="button" class="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-indigo-700">Хадгалах</button>
+            <span id="latest-msg" class="text-sm"></span>
+        </div>
+    </section>
+
     <!-- ШИНЭ БАГЦ -->
     <form id="create-form" class="bg-white border border-slate-200 rounded-2xl p-4 mb-6 space-y-3">
         <h2 class="font-semibold">+ Шинэ багц</h2>
@@ -113,6 +144,20 @@ async function api(url, body) {
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// "Сүүлд нэмэгдсэн ангиуд" тохиргоо
+document.getElementById("latest-save").addEventListener("click", async () => {
+    const msg = document.getElementById("latest-msg");
+    const show = (t, ok) => { msg.textContent = t; msg.className = "text-sm " + (ok ? "text-emerald-600" : "text-red-600"); };
+    const limit = Number(document.getElementById("latest-limit").value);
+    const layout = (document.querySelector('input[name="latest-layout"]:checked') || {}).value || "grid";
+    try {
+        await api("/api/admin/latest-settings", {
+            enabled: document.getElementById("latest-enabled").checked, limit, layout,
+        });
+        show("Хадгалагдлаа ✓", true);
+    } catch (err) { show(err.message); }
+});
 
 document.getElementById("create-form").addEventListener("submit", async (e) => {
     e.preventDefault();
