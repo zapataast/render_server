@@ -315,11 +315,32 @@ genres_collection.create_index(
 )
 
 pending_auth_collection = mongo_db.pending_auth
-# Утасны дугаар давхардахгүй.
-users_collection.create_index(
-    "phone",
-    unique=True,
-)
+# Утасны дугаар давхардахгүй — гэхдээ зөвхөн утастай хэрэглэгчид. Email-ээр
+# бүртгүүлсэн хэрэглэгчид phone талбаргүй байна (олон хэрэглэгч утасгүй байж болно).
+# Хуучин бүх doc-д хамаарах "phone_1" unique index-ийг нэг удаа partial болгож солино.
+PHONE_INDEX_NAME = "phone_unique_if_set"
+
+
+def _ensure_phone_index():
+    try:
+        old = users_collection.index_information().get("phone_1")
+        if old and not old.get("partialFilterExpression"):
+            try:
+                users_collection.drop_index("phone_1")
+                print("🔧 users.phone_1 index-ийг устгалаа (partial unique болгоно)")
+            except Exception as e:   # өөр worker түрүүлж устгасан байж болно
+                print("phone_1 drop warning:", e)
+        users_collection.create_index(
+            "phone",
+            name=PHONE_INDEX_NAME,
+            unique=True,
+            partialFilterExpression={"phone": {"$type": "string"}},
+        )
+    except Exception as e:
+        print("Mongo phone index warning:", e)
+
+
+_ensure_phone_index()
 pending_auth_collection.create_index(
     "expires_at",
     expireAfterSeconds=0,
@@ -442,7 +463,7 @@ def serialize_anime(anime):
 
 with app.app_context():
     try:
-        mongo.db.users.create_index("phone", unique=True)
+        # phone index-ийг _ensure_phone_index() (partial unique) хариуцна
         mongo.db.users.create_index("email", unique=True, sparse=True)
     except Exception as exc:
         print("Mongo index warning:", exc)
@@ -1457,6 +1478,7 @@ def auth_start():
             "login.html",
             error="Утасны дугаар буруу байна.",
             phone=raw_phone,
+            tab="phone",
         )
 
     # Тест эрх: verify.mn-ийн оронд PIN код асууна
@@ -1473,6 +1495,14 @@ def auth_start():
     if users_collection.find_one({"phone": phone, "login_pin_hash": {"$exists": True}}, {"_id": 1}):
         session["upin_phone"] = phone
         return redirect(url_for("auth_user_pin"))
+
+    # Admin утсаар (verify.mn) нэвтрэхийг хаасан бол email рүү чиглүүлнэ
+    if not phone_verify_enabled():
+        return render_template(
+            "login.html",
+            error="Утсаар баталгаажуулж нэвтрэх түр хаалттай байна. Email-ээр нэвтэрнэ үү.",
+            tab="email",
+        )
 
     # +97685963616 -> 85963616
     verify_phone = phone[4:]
@@ -1855,6 +1885,10 @@ def auth_status(pending_id):
     phone = consumed.get(
         "phone"
     )
+
+    # phone хоосон бол {"phone": None} нь утасгүй (email) хэрэглэгчийг олчихно
+    if not phone:
+        return jsonify({"success": False, "status": "INVALID"}), 400
 
     now = utcnow()
 
@@ -2667,6 +2701,41 @@ def admin_latest_settings():
         upsert=True,
     )
     return jsonify({"ok": True})
+
+
+# Утсаар (verify.mn) нэвтрэхийг admin асааж/унтраана. latest_episodes-тэй адил
+# bundles дотор string _id-тай doc. Унтраасан үед зөвхөн verify.mn алхам хаагдана:
+# тест PIN, admin нууц үг, admin-ийн тохируулсан утасны PIN, email PIN хэвээр.
+AUTH_SETTINGS_ID = "auth_settings"
+
+
+def phone_verify_enabled():
+    try:
+        doc = bundles_collection.find_one({"_id": AUTH_SETTINGS_ID}) or {}
+    except Exception as e:
+        print("AUTH SETTINGS READ ERROR:", e)
+        return True   # DB алдаа гарвал одоогийн хэвээр (нээлттэй)
+    return doc.get("phone_verify_enabled", True)
+
+
+@app.context_processor
+def _inject_phone_verify_enabled():
+    # Функцээр нь өгнө — template дуудсан үед л DB-ээс уншина
+    return {"phone_verify_enabled": phone_verify_enabled}
+
+
+@app.post("/api/admin/auth-settings")
+@admin_required
+def admin_auth_settings():
+    data = request.get_json(silent=True) or {}
+    enabled = bool(data.get("phone_verify_enabled"))
+    bundles_collection.update_one(
+        {"_id": AUTH_SETTINGS_ID},
+        {"$set": {"phone_verify_enabled": enabled, "updated_at": utcnow()}},
+        upsert=True,
+    )
+    print(f"🔧 Утсаар (verify.mn) нэвтрэх: {'НЭЭЛТТЭЙ' if enabled else 'ХААЛТТАЙ'}")
+    return jsonify({"ok": True, "phone_verify_enabled": enabled})
 
 
 def get_active_bundles():
@@ -3526,6 +3595,8 @@ def profile_email_verify():
 @login_required
 def profile_email_remove():
     user = current_user()
+    if not user.get("phone"):
+        return jsonify({"ok": False, "error": "Утасгүй бүртгэл тул email-ээ устгах боломжгүй (нэвтрэх арга алга болно)."}), 400
     users_collection.update_one(
         {"_id": user["_id"]},
         {"$unset": {"email": "", "email_verified_at": "", "email_pending": "",
@@ -3543,6 +3614,15 @@ def profile_email_remove():
 EMAIL_PIN_RE = re.compile(r"^\d{6}$")
 
 
+def email_pin_error(pin):
+    """PIN буруу бол алдааны текст, зөв бол None."""
+    if not EMAIL_PIN_RE.match(pin or ""):
+        return "PIN яг 6 оронтой тоо байна."
+    if len(set(pin)) == 1 or pin in ("123456", "654321", "012345", "123123"):
+        return "Хэт амархан PIN байна. Өөр PIN сонгоно уу."
+    return None
+
+
 @app.post("/profile/email/pin")
 @login_required
 def profile_email_pin():
@@ -3550,10 +3630,9 @@ def profile_email_pin():
     if not (user.get("email") and user.get("email_verified_at")):
         return jsonify({"ok": False, "error": "Эхлээд email хаягаа баталгаажуулна уу."}), 400
     pin = str((request.get_json(silent=True) or {}).get("pin") or "").strip()
-    if not EMAIL_PIN_RE.match(pin):
-        return jsonify({"ok": False, "error": "PIN яг 6 оронтой тоо байна."}), 400
-    if len(set(pin)) == 1 or pin in ("123456", "654321", "012345", "123123"):
-        return jsonify({"ok": False, "error": "Хэт амархан PIN байна. Өөр PIN сонгоно уу."}), 400
+    err = email_pin_error(pin)
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
     users_collection.update_one(
         {"_id": user["_id"]},
         {"$set": {"email_pin_hash": generate_password_hash(pin), "email_pin_set_at": utcnow()}},
@@ -3565,6 +3644,8 @@ def profile_email_pin():
 @login_required
 def profile_email_pin_remove():
     user = current_user()
+    if not user.get("phone"):
+        return jsonify({"ok": False, "error": "Утасгүй бүртгэл тул PIN-ээ устгах боломжгүй. Солих боломжтой."}), 400
     users_collection.update_one({"_id": user["_id"]},
                                 {"$unset": {"email_pin_hash": "", "email_pin_set_at": ""}})
     return jsonify({"ok": True})
@@ -3603,6 +3684,196 @@ def auth_email():
     _upin_fails.pop(ip_key, None)
     _upin_fails.pop(email_key, None)
     _start_user_session(user)
+    return redirect(url_for("home"))
+
+
+# ============================================================
+# EMAIL-ЭЭР БҮРТГҮҮЛЭХ / PIN СЭРГЭЭХ — нэвтрээгүй хүн email-дээ ирсэн кодоор
+# баталгаажуулаад 6 оронтой PIN тохируулна.
+#   • Email шинэ бол: утасгүй (phone талбаргүй) хэрэглэгч үүснэ, nickname нь
+#     user-1001, user-1002 ... дараалалтай; profile дээрээ сольж болно.
+#   • Email аль нэг хэрэглэгч дээр бүртгэлтэй бол: тэр хэрэглэгчийн email PIN-ийг
+#     шинээр тохируулна (PIN мартсан үед). Код баталгаажихаас өмнө email
+#     бүртгэлтэй эсэхийг хэлэхгүй.
+# Түр төлөвийг session["reg"]-д хадгална (шинэ collection үүсгэхгүй).
+# ============================================================
+REG_IP_MAX_SENDS_PER_DAY = 20
+_reg_sends = {}   # "email:x" / "ip:x" -> (day, count, last_sent_ts)  (worker бүрийн санах ойд)
+
+
+def _reg_send_check(email, ip):
+    """Илгээж болох бол None, болохгүй бол алдааны текст."""
+    now = time.time()
+    today = (utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+    e_day, e_cnt, e_last = _reg_sends.get(f"email:{email}", (today, 0, 0))
+    i_day, i_cnt, _ = _reg_sends.get(f"ip:{ip}", (today, 0, 0))
+    e_cnt = e_cnt if e_day == today else 0
+    i_cnt = i_cnt if i_day == today else 0
+    wait = EMAIL_RESEND_GAP - (now - e_last)
+    if wait > 0:
+        return f"{int(wait) + 1} секундын дараа дахин илгээнэ үү."
+    if e_cnt >= EMAIL_MAX_SENDS_PER_DAY or i_cnt >= REG_IP_MAX_SENDS_PER_DAY:
+        return "Өнөөдрийн илгээх хязгаар дууслаа. Маргааш дахин оролдоно уу."
+    return None
+
+
+def _reg_send_mark(email, ip):
+    now = time.time()
+    today = (utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+    for key in (f"email:{email}", f"ip:{ip}"):
+        day, cnt, _ = _reg_sends.get(key, (today, 0, 0))
+        _reg_sends[key] = (today, (cnt if day == today else 0) + 1, now)
+
+
+def next_user_nickname():
+    """Хамгийн их user-NNNN дугаараас нэгээр их nickname (эхнийх нь user-1001)."""
+    rx = re.compile(r"^user-(\d+)$", re.I)
+    nums = []
+    for d in users_collection.find({"nickname": {"$regex": r"^user-\d+$", "$options": "i"}},
+                                   {"nickname": 1}):
+        m = rx.match(d.get("nickname") or "")
+        if m:
+            nums.append(int(m.group(1)))
+    return f"user-{max(nums, default=1000) + 1}"
+
+
+def _reg_state():
+    reg = session.get("reg")
+    if not isinstance(reg, dict):
+        return None
+    if reg.get("exp", 0) < time.time():
+        session.pop("reg", None)
+        return None
+    return reg
+
+
+def _reg_render(**ctx):
+    reg = _reg_state()
+    step = "email"
+    if reg:
+        step = "pin" if reg.get("verified") else "code"
+    return render_template("register_email.html", step=step, reg=reg or {}, **ctx)
+
+
+@app.get("/register/email")
+def register_email():
+    if get_current_user():
+        return redirect(url_for("home"))
+    return _reg_render()
+
+
+@app.get("/register/email/restart")
+def register_email_restart():
+    session.pop("reg", None)
+    return redirect(url_for("register_email"))
+
+
+@app.post("/register/email/send")
+def register_email_send():
+    if get_current_user():
+        return redirect(url_for("home"))
+    email = (request.form.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 254:
+        session.pop("reg", None)
+        return _reg_render(error="Email хаяг буруу байна.", email=email)
+
+    ip = _pin_client_ip()
+    err = _reg_send_check(email, ip)
+    if err:
+        return _reg_render(error=err, email=email)
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    if not send_email_code(email, code):
+        return _reg_render(error="Email илгээж чадсангүй. Дараа дахин оролдоно уу.", email=email)
+    _reg_send_mark(email, ip)
+
+    session["reg"] = {
+        "email": email,
+        "code_hash": generate_password_hash(code),
+        "exp": time.time() + EMAIL_CODE_TTL,
+        "attempts": 0,
+        "verified": False,
+    }
+    return redirect(url_for("register_email"))
+
+
+@app.post("/register/email/verify")
+def register_email_verify():
+    reg = _reg_state()
+    if not reg or reg.get("verified"):
+        return redirect(url_for("register_email"))
+    if reg.get("attempts", 0) >= EMAIL_MAX_ATTEMPTS:
+        session.pop("reg", None)
+        return _reg_render(error="Олон удаа буруу оруулсан. Шинэ код авна уу.")
+
+    code = (request.form.get("code") or "").strip()
+    if not check_password_hash(reg["code_hash"], code):
+        reg["attempts"] = reg.get("attempts", 0) + 1
+        session["reg"] = reg
+        return _reg_render(error="Код буруу байна.")
+
+    existing = users_collection.find_one({"email": reg["email"]}, {"nickname": 1})
+    reg.update({
+        "verified": True,
+        "code_hash": None,
+        "existing_id": str(existing["_id"]) if existing else None,
+        "existing_name": (existing.get("nickname") or "") if existing else "",
+        "exp": time.time() + EMAIL_CODE_TTL,   # PIN тохируулах 10 минут
+    })
+    session["reg"] = reg
+    return redirect(url_for("register_email"))
+
+
+@app.post("/register/email/finish")
+def register_email_finish():
+    reg = _reg_state()
+    if not reg or not reg.get("verified"):
+        return redirect(url_for("register_email"))
+
+    pin = (request.form.get("pin") or "").strip()
+    pin2 = (request.form.get("pin2") or "").strip()
+    err = email_pin_error(pin) or (None if pin == pin2 else "PIN таарахгүй байна.")
+    if err:
+        return _reg_render(error=err)
+
+    now = utcnow()
+    pin_hash = generate_password_hash(pin)
+
+    # PIN сэргээх — email бүртгэлтэй хэрэглэгч
+    if reg.get("existing_id"):
+        user = users_collection.find_one({"_id": ObjectId(reg["existing_id"]), "email": reg["email"]})
+        if not user:
+            session.pop("reg", None)
+            return _reg_render(error="Хэрэглэгч олдсонгүй. Дахин оролдоно уу.")
+        users_collection.update_one(
+            {"_id": user["_id"]},
+            {"$set": {"email_pin_hash": pin_hash, "email_pin_set_at": now,
+                      "email_verified_at": user.get("email_verified_at") or datetime.now(timezone.utc)}},
+        )
+        _start_user_session(user)
+        return redirect(url_for("home"))
+
+    # Шинэ хэрэглэгч — phone талбаргүй
+    new_user = {
+        "nickname": next_user_nickname(),
+        "email": reg["email"],
+        "email_verified_at": datetime.now(timezone.utc),
+        "email_pin_hash": pin_hash,
+        "email_pin_set_at": now,
+        "birthdate": None,
+        "bio": "",
+        "created_at": now,
+        "last_login_at": now,
+        "is_active": True,
+        "auth_method": "email",
+    }
+    try:
+        new_user["_id"] = users_collection.insert_one(new_user).inserted_id
+    except DuplicateKeyError:
+        session.pop("reg", None)
+        return _reg_render(error="Энэ email бүртгэлтэй байна. Дахин оролдвол PIN-ээ шинээр тохируулна.")
+    print(f"🆕 Email-ээр бүртгүүллээ: {new_user['nickname']}")
+    _start_user_session(new_user)
     return redirect(url_for("home"))
 
 
@@ -6357,10 +6628,18 @@ def admin_users_page():
     today_start_utc = mn_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=8)
 
     today_count = 0
+    email_verified_count = 0
+    email_pin_count = 0
     for user in users:
         user["_id"] = str(user["_id"])
         # Hash-ийг template руу дамжуулахгүй, зөвхөн байгаа эсэхийг
         user["has_pin"] = bool(user.pop("login_pin_hash", None))
+        user["email_verified"] = bool(user.get("email") and user.get("email_verified_at"))
+        user["has_email_pin"] = bool(user.pop("email_pin_hash", None))
+        if user["email_verified"]:
+            email_verified_count += 1
+            if user["has_email_pin"]:
+                email_pin_count += 1
         last = user.get("last_login_at")
         if isinstance(last, datetime) and last.tzinfo is not None:
             last = last.astimezone(timezone.utc).replace(tzinfo=None)
@@ -6372,6 +6651,9 @@ def admin_users_page():
         "admin_users.html",
         users=users,
         today_count=today_count,
+        verify_enabled=phone_verify_enabled(),
+        email_verified_count=email_verified_count,
+        email_pin_count=email_pin_count,
         current_user_id=str(session.get("user_id") or ""),
     )
 

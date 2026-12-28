@@ -253,6 +253,20 @@
             vertical-align: middle;
         }
 
+        .email-addr {
+            max-width: 200px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 13px;
+            color: #374151;
+            margin-bottom: 4px;
+        }
+
+        .badge-pin {
+            background: #ede9fe;
+            color: #6d28d9;
+        }
+
         .count {
             color: #6b7280;
             font-size: 14px;
@@ -272,12 +286,31 @@
             <div class="count">
                 Нийт {{ users|length }} хэрэглэгч
                 <span class="today-dot"></span>Өнөөдөр нэвтэрсэн: {{ today_count or 0 }}
+                · ✉️ Email баталгаажсан: {{ email_verified_count or 0 }}
+                · 🔐 Email PIN-тэй: {{ email_pin_count or 0 }}
             </div>
         </div>
 
         <a href="{{ url_for('dashboard') }}" class="back-btn">
             ← Буцах
         </a>
+    </div>
+
+    <div class="card create-form" id="auth-settings">
+        <div class="create-title">Нэвтрэх тохиргоо</div>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
+            <input type="checkbox" id="verify-toggle" {% if verify_enabled %}checked{% endif %}
+                   style="width:18px;height:18px;">
+            <span>📱 Утсаар (verify.mn) нэвтрэх</span>
+            <span id="verify-state" class="badge {% if verify_enabled %}badge-active{% else %}badge-inactive{% endif %}">
+                {{ 'Нээлттэй' if verify_enabled else 'Хаалттай' }}
+            </span>
+        </label>
+        <div class="count" style="margin-top:8px;">
+            Хаасан үед: шинэ хэрэглэгч бүртгүүлэх боломжгүй; email баталгаажуулж PIN тохируулсан хүмүүс
+            Email-ээр, утасны PIN-тэй хүмүүс болон admin нууц үгээр нэвтэрсээр байна.
+            Одоо нэвтэрсэн хүмүүсийн session хэвээр.
+        </div>
     </div>
 
     <form id="create-user-form" class="card create-form" autocomplete="off">
@@ -306,6 +339,7 @@
                         <th>Сүүлд нэвтэрсэн</th>
                         <th>Төлөв</th>
                         <th>PIN</th>
+                        <th>Email</th>
                         <th>Үйлдэл</th>
                     </tr>
                 </thead>
@@ -403,6 +437,23 @@
                             </button>
                         </td>
 
+                        <td style="white-space:nowrap;">
+                            {% if user.email_verified %}
+                                <div class="email-addr" title="{{ user.email }}">{{ user.email }}</div>
+                                <span class="badge badge-active">✓ Баталгаажсан</span>
+                                {% if user.has_email_pin %}
+                                    <span class="badge badge-pin">🔐 PIN-тэй</span>
+                                {% else %}
+                                    <span class="badge badge-auth">PIN-гүй</span>
+                                {% endif %}
+                            {% elif user.email %}
+                                <div class="email-addr" title="{{ user.email }}">{{ user.email }}</div>
+                                <span class="badge badge-auth">Баталгаажаагүй</span>
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+
                         <td>
 
                             {% if user._id == current_user_id %}
@@ -482,6 +533,36 @@ async function pinRequest(id, method, body) {
     try { data = await response.json(); } catch (e) {}
     if (!response.ok || !data.ok) throw new Error(data.message || "Алдаа гарлаа.");
 }
+
+document.getElementById("verify-toggle").addEventListener("change", async (ev) => {
+    const box = ev.target;
+    const enabled = box.checked;
+    if (!enabled && !confirm(
+        "Утсаар (verify.mn) нэвтрэхийг хаах уу?\n\n" +
+        "Шинэ хэрэглэгч бүртгүүлэх боломжгүй болно. Email PIN-гүй хэрэглэгчид гарвал дахин нэвтэрч чадахгүй.")) {
+        box.checked = true;
+        return;
+    }
+    box.disabled = true;
+    try {
+        const response = await fetch("/api/admin/auth-settings", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "Accept": "application/json"},
+            body: JSON.stringify({phone_verify_enabled: enabled}),
+        });
+        let data = {};
+        try { data = await response.json(); } catch (e) {}
+        if (!response.ok || !data.ok) throw new Error(data.error || "Хадгалахад алдаа гарлаа.");
+        const st = document.getElementById("verify-state");
+        st.textContent = data.phone_verify_enabled ? "Нээлттэй" : "Хаалттай";
+        st.className = "badge " + (data.phone_verify_enabled ? "badge-active" : "badge-inactive");
+    } catch (e) {
+        alert(e.message);
+        box.checked = !enabled;
+    } finally {
+        box.disabled = false;
+    }
+});
 
 async function setPin(id, name) {
     const pin = prompt(`"${name}" хэрэглэгчийн шинэ PIN (4-32 тэмдэгт).\nPIN-тэй бол verify.mn-гүйгээр нэвтэрнэ.`);

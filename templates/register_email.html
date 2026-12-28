@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Email-ээр бүртгүүлэх</title>
+    {% include "_og_meta.html" %}
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: "Nunito", ui-sans-serif, system-ui, sans-serif; }
+        .btn-3d { box-shadow: 0 5px 0 #9a2a12; transition: transform .1s, box-shadow .1s, background-color .2s; }
+        .btn-3d:hover { background-color: #c2391a; }
+        .btn-3d:active { transform: translateY(4px); box-shadow: 0 1px 0 #9a2a12; }
+        .field { width: 100%; border-radius: 9999px; border: 2px solid #f0e2db; background: #fffaf7;
+                 padding: .875rem 1.25rem; color: #2b2118; font-weight: 600; outline: none; transition: .15s; }
+        .field:focus { border-color: #e0431f; box-shadow: 0 0 0 4px rgba(224,67,31,.15); }
+    </style>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='site/log.PNG') }}">
+    {% include "_analytics.html" %}
+</head>
+
+<body class="min-h-screen bg-[#dff3e6] flex items-center justify-center px-4 py-10 relative overflow-hidden">
+
+<div class="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full bg-[#c9d6ff]"></div>
+<div class="pointer-events-none absolute -bottom-28 -left-24 w-80 h-80 rounded-full bg-[#ffe18f]"></div>
+
+<div class="relative w-full max-w-md rounded-[32px] bg-white px-8 sm:px-10 py-10 shadow-[0_30px_60px_-20px_rgba(20,80,50,.25)]">
+
+    <a href="/" class="inline-flex items-center gap-2 text-lg font-extrabold text-emerald-800 mb-6">
+        <span class="inline-block w-4 h-5 rounded-full bg-emerald-500 rotate-12"></span>
+        Nirgee
+    </a>
+
+    {# Алхмын заагч #}
+    {% set steps = [('email', 'Email'), ('code', 'Код'), ('pin', 'PIN')] %}
+    {% set idx = {'email': 0, 'code': 1, 'pin': 2}[step] %}
+    <div class="flex items-center gap-2 mb-6 text-xs font-extrabold">
+        {% for key, label in steps %}
+            <div class="flex items-center gap-2 {% if loop.index0 <= idx %}text-[#e0431f]{% else %}text-slate-400{% endif %}">
+                <span class="w-6 h-6 rounded-full flex items-center justify-center
+                             {% if loop.index0 <= idx %}bg-[#e0431f] text-white{% else %}bg-slate-100{% endif %}">{{ loop.index }}</span>
+                {{ label }}
+            </div>
+            {% if not loop.last %}<div class="flex-1 h-0.5 {% if loop.index0 < idx %}bg-[#e0431f]{% else %}bg-slate-200{% endif %}"></div>{% endif %}
+        {% endfor %}
+    </div>
+
+    {% if error %}
+    <div class="mb-5 rounded-2xl bg-red-50 border-2 border-red-100 px-4 py-3 text-sm font-semibold text-red-600">
+        {{ error }}
+    </div>
+    {% endif %}
+
+    {% if step == 'email' %}
+        <h1 class="text-2xl font-black text-[#2b2118]">Email-ээр бүртгүүлэх</h1>
+        <p class="mt-2 text-sm text-slate-600">
+            Email хаягтаа 6 оронтой код илгээнэ. Бүртгэлтэй email бол PIN-ээ шинээр тохируулна.
+        </p>
+        <form method="POST" action="{{ url_for('register_email_send') }}" class="mt-6 space-y-5">
+            <div>
+                <label for="email" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">Email хаяг</label>
+                <input id="email" type="email" name="email" maxlength="254" autocomplete="email"
+                       value="{{ email or '' }}" placeholder="name@example.com" required autofocus class="field">
+            </div>
+            <button type="submit" class="btn-3d w-full rounded-full bg-[#e0431f] py-3.5 text-white font-extrabold">
+                Код илгээх →
+            </button>
+        </form>
+
+    {% elif step == 'code' %}
+        <h1 class="text-2xl font-black text-[#2b2118]">Кодоо оруулна уу</h1>
+        <p class="mt-2 text-sm text-slate-600">
+            <b>{{ reg.email }}</b> хаяг руу код илгээлээ. Код 10 минут хүчинтэй.
+            Ирэхгүй бол Spam хавтсаа шалгаарай.
+        </p>
+        <form method="POST" action="{{ url_for('register_email_verify') }}" class="mt-6 space-y-5">
+            <div>
+                <label for="code" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">6 оронтой код</label>
+                <input id="code" type="text" name="code" maxlength="6" minlength="6" inputmode="numeric"
+                       pattern="\d{6}" autocomplete="one-time-code" placeholder="000000" required autofocus
+                       class="field tracking-[.4em] text-center text-lg">
+            </div>
+            <button type="submit" class="btn-3d w-full rounded-full bg-[#e0431f] py-3.5 text-white font-extrabold">
+                Баталгаажуулах →
+            </button>
+        </form>
+        <form method="POST" action="{{ url_for('register_email_send') }}" class="mt-4 text-center">
+            <input type="hidden" name="email" value="{{ reg.email }}">
+            <button type="submit" class="text-sm font-extrabold text-[#3346d3] hover:underline">Код дахин илгээх</button>
+            <span class="text-slate-300 mx-2">·</span>
+            <a href="{{ url_for('register_email_restart') }}" class="text-sm font-extrabold text-slate-500 hover:underline">Өөр email</a>
+        </form>
+
+    {% else %}
+        {% if reg.existing_id %}
+            <h1 class="text-2xl font-black text-[#2b2118]">Шинэ PIN тохируулах</h1>
+            <p class="mt-2 text-sm text-slate-600">
+                <b>{{ reg.email }}</b> хаяг <b>{{ reg.existing_name or 'таны' }}</b> бүртгэл дээр байна.
+                Шинэ PIN тохируулаад нэвтэрнэ.
+            </p>
+        {% else %}
+            <h1 class="text-2xl font-black text-[#2b2118]">PIN үүсгэх</h1>
+            <p class="mt-2 text-sm text-slate-600">
+                Email баталгаажлаа ✓. Дараа нь <b>{{ reg.email }}</b> + PIN-ээр нэвтэрнэ.
+                Nickname автоматаар өгөгдөх ба Profile хэсэгт сольж болно.
+            </p>
+        {% endif %}
+        <form method="POST" action="{{ url_for('register_email_finish') }}" class="mt-6 space-y-5">
+            <div>
+                <label for="pin" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">6 оронтой PIN</label>
+                <input id="pin" type="password" name="pin" maxlength="6" minlength="6" inputmode="numeric"
+                       pattern="\d{6}" autocomplete="new-password" placeholder="••••••" required autofocus
+                       class="field tracking-[.4em]">
+            </div>
+            <div>
+                <label for="pin2" class="block text-sm font-extrabold text-[#2b2118] mb-2 ml-1">PIN давтах</label>
+                <input id="pin2" type="password" name="pin2" maxlength="6" minlength="6" inputmode="numeric"
+                       pattern="\d{6}" autocomplete="new-password" placeholder="••••••" required
+                       class="field tracking-[.4em]">
+            </div>
+            <button type="submit" class="btn-3d w-full rounded-full bg-[#e0431f] py-3.5 text-white font-extrabold">
+                {{ 'PIN солиод нэвтрэх →' if reg.existing_id else 'Бүртгүүлэх →' }}
+            </button>
+        </form>
+        <p class="mt-4 text-center">
+            <a href="{{ url_for('register_email_restart') }}" class="text-sm font-extrabold text-slate-500 hover:underline">Цуцлах</a>
+        </p>
+    {% endif %}
+
+    <p class="mt-6 text-center text-sm">
+        <a href="{{ url_for('login') }}" class="font-extrabold text-[#3346d3] hover:underline">← Нэвтрэх хуудас руу</a>
+    </p>
+</div>
+
+</body>
+</html>

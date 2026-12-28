@@ -30,7 +30,7 @@ body { font-family: "NataSans", Arial, sans-serif; font-weight: 500; }
   <div class="profile-hero">
     <div>
       <h1>{{ user.nickname }}</h1>
-      <p>+976 {{ display_phone(user.phone) }}</p>
+      <p>{% if user.phone %}+976 {{ display_phone(user.phone) }}{% else %}{{ user.email or '' }}{% endif %}</p>
     </div>
   </div>
 
@@ -57,7 +57,7 @@ body { font-family: "NataSans", Arial, sans-serif; font-weight: 500; }
     <section class="card">
       <h2>Хувийн мэдээлэл</h2>
       <form method="post">
-        <label>Утас</label><div class="readonly">+976 {{ display_phone(user.phone) }}</div>
+        <label>Утас</label><div class="readonly">{% if user.phone %}+976 {{ display_phone(user.phone) }}{% else %}—{% endif %}</div>
         <label>Nickname</label><input name="nickname" value="{{ user.nickname }}" maxlength="50" required>
         <label>Төрсөн огноо</label><input type="date" name="birthdate" value="{{ user.birthdate or '' }}">
         <label>Bio</label><textarea name="bio" maxlength="500" rows="5">{{ user.bio or '' }}</textarea>
@@ -74,7 +74,7 @@ body { font-family: "NataSans", Arial, sans-serif; font-weight: 500; }
       <span class="em-addr">{{ user.email }}</span>
       <span class="em-badge ok">✓ Баталгаажсан</span>
       <button type="button" class="em-link" id="em-change">Өөрчлөх</button>
-      <button type="button" class="em-link danger-text" id="em-remove">Устгах</button>
+      {% if user.phone %}<button type="button" class="em-link danger-text" id="em-remove">Устгах</button>{% endif %}
     </div>
     {% elif user.email %}
     <div class="em-row">
@@ -127,7 +127,7 @@ body { font-family: "NataSans", Arial, sans-serif; font-weight: 500; }
         <input type="password" id="pin-new2" inputmode="numeric" maxlength="6" placeholder="PIN давтах" autocomplete="new-password">
         <button type="button" id="pin-save">{{ 'PIN солих' if user.email_pin_hash else 'PIN үүсгэх' }}</button>
       </div>
-      {% if user.email_pin_hash %}
+      {% if user.email_pin_hash and user.phone %}
       <button type="button" class="em-link danger-text" id="pin-remove" style="margin-top:8px">PIN устгах (email нэвтрэлт хаах)</button>
       {% endif %}
       <div id="pin-msg" class="em-msg"></div>

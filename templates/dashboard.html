@@ -757,7 +757,7 @@ Dashboard
 
 
                     <p class="user-phone">
-                        +976 {{ display_phone(user.phone) }}
+                        {% if user.phone %}+976 {{ display_phone(user.phone) }}{% else %}{{ user.email or '' }}{% endif %}
                     </p>
 
                 </div>
