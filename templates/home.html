@@ -279,25 +279,25 @@
     <!-- LIST харагдац (admin /admin/bundles-аас сонгоно) -->
     <div class="bg-slate-900 border border-slate-800 rounded-2xl divide-y divide-slate-800 overflow-hidden">
         {% for episode in latest_episodes %}
-        <a href="/anime/{{ episode.anime_id }}" class="group flex items-center gap-4 p-3 hover:bg-slate-800/60 transition">
-            <div class="relative w-28 sm:w-36 shrink-0 aspect-video bg-slate-800 rounded-lg overflow-hidden">
+        <a href="/anime/{{ episode.anime_id }}" class="group flex items-center gap-3 px-3 py-2 hover:bg-slate-800/60 transition">
+            <div class="relative w-16 sm:w-20 shrink-0 aspect-video bg-slate-800 rounded-md overflow-hidden">
                 {% if episode.image_url %}
                 <img src="{{ episode.image_url }}" alt="{{ episode.anime_name }}" loading="lazy"
                      class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
                 {% else %}
-                <div class="w-full h-full flex items-center justify-center text-2xl">🎬</div>
+                <div class="w-full h-full flex items-center justify-center text-base">🎬</div>
                 {% endif %}
             </div>
             <div class="flex-1 min-w-0">
-                <h3 class="text-sm sm:text-base font-semibold text-white truncate group-hover:text-indigo-400 transition">
+                <h3 class="text-sm font-semibold text-white truncate group-hover:text-indigo-400 transition">
                     {{ episode.anime_name }}
                 </h3>
-                <div class="text-xs sm:text-sm text-indigo-400 mt-1">
+                <div class="text-xs text-indigo-400 truncate">
                     {% if episode.episode_number is not none %}{{ episode.episode_number }}-р анги{% else %}Видео{% endif %}
                     {% if episode.title %}<span class="text-slate-400"> · {{ episode.title }}</span>{% endif %}
                 </div>
             </div>
-            <span class="text-xs text-slate-500 shrink-0">{{ episode.created_at.strftime('%Y-%m-%d') }}</span>
+            <span class="text-sm sm:text-base font-medium text-slate-300 shrink-0 tabular-nums">{{ episode.created_at.strftime('%Y-%m-%d') }}</span>
         </a>
         {% endfor %}
     </div>
