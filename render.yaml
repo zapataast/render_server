@@ -45,3 +45,7 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

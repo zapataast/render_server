@@ -15,6 +15,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime, timezone
 from datetime import datetime, timedelta,date
 import requests
+from urllib.parse import urlencode
 from pymongo import MongoClient, ReturnDocument
 from uploader import *
 import io, hashlib
@@ -1533,6 +1534,7 @@ def auth_start():
             "login.html",
             error="Баталгаажуулах хүсэлт үүсгэж чадсангүй.",
             phone=phone,
+            tab="phone",
         )
 
     if not isinstance(result, dict):
@@ -1541,6 +1543,7 @@ def auth_start():
             "login.html",
             error="VERIFY.MN буруу хариу буцаалаа.",
             phone=phone,
+            tab="phone",
         )
 
     verify_session_id = result.get(
@@ -1556,6 +1559,7 @@ def auth_start():
                 "Session ID олдсонгүй."
             ),
             phone=phone,
+            tab="phone",
         )
 
     # Browser-д VERIFY sessionId өгөхгүй.
@@ -1667,6 +1671,7 @@ def verify_page(pending_id):
                 "Баталгаажуулах хугацаа дууссан. "
                 "Дахин оролдоно уу."
             ),
+            tab="phone",
         )
 
     return render_template(
@@ -2709,33 +2714,51 @@ def admin_latest_settings():
 AUTH_SETTINGS_ID = "auth_settings"
 
 
-def phone_verify_enabled():
+AUTH_SETTING_KEYS = ("phone_verify_enabled", "google_login_enabled")   # анхдагч: хоёулаа True
+
+
+def _auth_settings():
     try:
-        doc = bundles_collection.find_one({"_id": AUTH_SETTINGS_ID}) or {}
+        return bundles_collection.find_one({"_id": AUTH_SETTINGS_ID}) or {}
     except Exception as e:
         print("AUTH SETTINGS READ ERROR:", e)
-        return True   # DB алдаа гарвал одоогийн хэвээр (нээлттэй)
-    return doc.get("phone_verify_enabled", True)
+        return {}   # DB алдаа гарвал анхдагч (нээлттэй)
+
+
+def phone_verify_enabled():
+    return _auth_settings().get("phone_verify_enabled", True)
+
+
+def google_login_configured():
+    return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
+
+
+def google_login_available():
+    """Env тохируулсан бөгөөд admin унтраагаагүй бол Google товч харагдана."""
+    return google_login_configured() and _auth_settings().get("google_login_enabled", True)
 
 
 @app.context_processor
-def _inject_phone_verify_enabled():
+def _inject_auth_settings():
     # Функцээр нь өгнө — template дуудсан үед л DB-ээс уншина
-    return {"phone_verify_enabled": phone_verify_enabled}
+    return {"phone_verify_enabled": phone_verify_enabled,
+            "google_login_available": google_login_available}
 
 
 @app.post("/api/admin/auth-settings")
 @admin_required
 def admin_auth_settings():
     data = request.get_json(silent=True) or {}
-    enabled = bool(data.get("phone_verify_enabled"))
+    changes = {k: bool(data[k]) for k in AUTH_SETTING_KEYS if k in data}
+    if not changes:
+        return jsonify({"ok": False, "error": "Өөрчлөх тохиргоо алга."}), 400
     bundles_collection.update_one(
         {"_id": AUTH_SETTINGS_ID},
-        {"$set": {"phone_verify_enabled": enabled, "updated_at": utcnow()}},
+        {"$set": {**changes, "updated_at": utcnow()}},
         upsert=True,
     )
-    print(f"🔧 Утсаар (verify.mn) нэвтрэх: {'НЭЭЛТТЭЙ' if enabled else 'ХААЛТТАЙ'}")
-    return jsonify({"ok": True, "phone_verify_enabled": enabled})
+    print(f"🔧 Нэвтрэх тохиргоо: {changes}")
+    return jsonify({"ok": True, **changes})
 
 
 def get_active_bundles():
@@ -3874,6 +3897,145 @@ def register_email_finish():
         return _reg_render(error="Энэ email бүртгэлтэй байна. Дахин оролдвол PIN-ээ шинээр тохируулна.")
     print(f"🆕 Email-ээр бүртгүүллээ: {new_user['nickname']}")
     _start_user_session(new_user)
+    return redirect(url_for("home"))
+
+
+# ============================================================
+# GOOGLE НЭВТРЭЛТ — OAuth 2.0 / OpenID Connect (authorization code flow).
+# Env: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; хүсвэл GOOGLE_REDIRECT_URI
+# (өгөөгүй бол <scheme>://<host>/auth/google/callback). Google Cloud Console-ийн
+# "Authorized redirect URIs"-д яг ижил URL байх ёстой.
+# Хэрэглэгч олох дараалал: users.google_sub → баталгаажсан users.email (холбоно)
+# → байхгүй бол шинэ утасгүй хэрэглэгч (nickname user-NNNN).
+# Token-ийг Google-ээс серверээс сервер рүү TLS-ээр шууд авдаг тул id_token
+# гарын үсэг шалгах шаардлагагүй; userinfo endpoint-оос мэдээллээ авна.
+# ============================================================
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def _google_redirect_uri():
+    env_uri = (os.getenv("GOOGLE_REDIRECT_URI") or "").strip()
+    if env_uri:
+        return env_uri
+    # Render proxy-ийн ард request.scheme нь http байдаг
+    scheme = (request.headers.get("X-Forwarded-Proto") or request.scheme).split(",")[0].strip()
+    return f"{scheme}://{request.host}/auth/google/callback"
+
+
+def google_nickname(info):
+    """Google профайлын нэрийг nickname болгоно. Давхардвал "Нэр 2", "Нэр 3"...;
+    нэр байхгүй/богино эсвэл бүгд давхардвал user-NNNN."""
+    name = re.sub(r"\s+", " ", str(info.get("name") or info.get("given_name") or "")).strip()[:27]
+    if len(name) < 2:
+        return next_user_nickname()
+    for i in range(1, 20):
+        cand = name if i == 1 else f"{name} {i}"
+        if not users_collection.find_one(
+                {"nickname": {"$regex": f"^{re.escape(cand)}$", "$options": "i"}}, {"_id": 1}):
+            return cand
+    return next_user_nickname()
+
+
+def _google_fail(msg):
+    return render_template("login.html", tab="email", error=msg)
+
+
+@app.get("/auth/google")
+def auth_google():
+    if get_current_user():
+        return redirect(url_for("home"))
+    if not google_login_available():
+        return _google_fail("Google-ээр нэвтрэх түр хаалттай байна.")
+    state = secrets.token_urlsafe(24)
+    session["google_state"] = state
+    params = {
+        "client_id": os.getenv("GOOGLE_CLIENT_ID"),
+        "redirect_uri": _google_redirect_uri(),
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    }
+    return redirect(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
+
+
+@app.get("/auth/google/callback")
+def auth_google_callback():
+    expected = session.pop("google_state", None)
+    if request.args.get("error"):
+        # Хэрэглэгч "Цуцлах" дарсан г.м.
+        return _google_fail("Google-ээр нэвтрэх цуцлагдлаа.")
+    state = request.args.get("state") or ""
+    if not expected or not secrets.compare_digest(state, expected):
+        return _google_fail("Хүсэлтийн хугацаа дууссан. Дахин оролдоно уу.")
+    if not google_login_available():
+        return _google_fail("Google-ээр нэвтрэх түр хаалттай байна.")
+    code = request.args.get("code")
+    if not code:
+        return _google_fail("Google-ээс код ирсэнгүй. Дахин оролдоно уу.")
+
+    try:
+        tok = requests.post(GOOGLE_TOKEN_URL, data={
+            "code": code,
+            "client_id": os.getenv("GOOGLE_CLIENT_ID"),
+            "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"),
+            "redirect_uri": _google_redirect_uri(),
+            "grant_type": "authorization_code",
+        }, timeout=10)
+        if tok.status_code != 200:
+            print("❌ [GOOGLE] token:", tok.status_code, tok.text[:300])
+            return _google_fail("Google-ээр нэвтэрч чадсангүй. Дахин оролдоно уу.")
+        access_token = tok.json().get("access_token")
+        info = requests.get(GOOGLE_USERINFO_URL,
+                            headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
+        if info.status_code != 200:
+            print("❌ [GOOGLE] userinfo:", info.status_code, info.text[:300])
+            return _google_fail("Google-ээс мэдээлэл авч чадсангүй.")
+        info = info.json()
+    except (requests.RequestException, ValueError) as e:
+        print("❌ [GOOGLE] request failed:", repr(e))
+        return _google_fail("Google-тэй холбогдож чадсангүй. Дахин оролдоно уу.")
+
+    sub = str(info.get("sub") or "")
+    email = str(info.get("email") or "").strip().lower()
+    if not sub or not email or info.get("email_verified") is not True:
+        return _google_fail("Google бүртгэлийн email баталгаажаагүй байна.")
+
+    now = utcnow()
+    user = users_collection.find_one({"google_sub": sub})
+    if not user:
+        # Баталгаажсан email-тэй хэрэглэгч (утсаар орж Gmail-ээ баталгаажуулсан г.м.)
+        user = users_collection.find_one({"email": email, "email_verified_at": {"$exists": True}})
+        if user:
+            if user.get("google_sub") and user["google_sub"] != sub:
+                return _google_fail("Энэ email өөр Google бүртгэлтэй холбогдсон байна.")
+            users_collection.update_one({"_id": user["_id"]},
+                                        {"$set": {"google_sub": sub, "google_linked_at": now}})
+    if not user:
+        if users_collection.find_one({"email": email}, {"_id": 1}):
+            return _google_fail("Энэ email өөр бүртгэл дээр байна.")
+        user = {
+            "nickname": google_nickname(info),
+            "email": email,
+            "email_verified_at": datetime.now(timezone.utc),
+            "google_sub": sub,
+            "google_linked_at": now,
+            "birthdate": None,
+            "bio": "",
+            "created_at": now,
+            "last_login_at": now,
+            "is_active": True,
+            "auth_method": "google",
+        }
+        try:
+            user["_id"] = users_collection.insert_one(user).inserted_id
+        except DuplicateKeyError:
+            return _google_fail("Энэ email бүртгэлтэй байна. Дахин оролдоно уу.")
+        print(f"🆕 Google-ээр бүртгүүллээ: {user['nickname']}")
+
+    _start_user_session(user)
     return redirect(url_for("home"))
 
 
@@ -6652,6 +6814,8 @@ def admin_users_page():
         users=users,
         today_count=today_count,
         verify_enabled=phone_verify_enabled(),
+        google_enabled=_auth_settings().get("google_login_enabled", True),
+        google_configured=google_login_configured(),
         email_verified_count=email_verified_count,
         email_pin_count=email_pin_count,
         current_user_id=str(session.get("user_id") or ""),

@@ -306,9 +306,20 @@
                 {{ 'Нээлттэй' if verify_enabled else 'Хаалттай' }}
             </span>
         </label>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin-top:10px;">
+            <input type="checkbox" id="google-toggle" {% if google_enabled %}checked{% endif %}
+                   style="width:18px;height:18px;">
+            <span>G Google-ээр нэвтрэх</span>
+            <span id="google-state" class="badge {% if google_enabled %}badge-active{% else %}badge-inactive{% endif %}">
+                {{ 'Нээлттэй' if google_enabled else 'Хаалттай' }}
+            </span>
+            {% if not google_configured %}
+                <span class="badge badge-auth">GOOGLE_CLIENT_ID / SECRET тохируулаагүй — товч харагдахгүй</span>
+            {% endif %}
+        </label>
         <div class="count" style="margin-top:8px;">
-            Хаасан үед: шинэ хэрэглэгч бүртгүүлэх боломжгүй; email баталгаажуулж PIN тохируулсан хүмүүс
-            Email-ээр, утасны PIN-тэй хүмүүс болон admin нууц үгээр нэвтэрсээр байна.
+            Утсаар нэвтрэхийг хаасан үед: шинэ хэрэглэгч зөвхөн Email / Google-ээр бүртгүүлнэ; Email PIN-тэй хүмүүс Email-ээр,
+            утасны PIN-тэй хүмүүс болон admin нууц үгээр нэвтэрсээр байна.
             Одоо нэвтэрсэн хүмүүсийн session хэвээр.
         </div>
     </div>
@@ -441,6 +452,7 @@
                             {% if user.email_verified %}
                                 <div class="email-addr" title="{{ user.email }}">{{ user.email }}</div>
                                 <span class="badge badge-active">✓ Баталгаажсан</span>
+                                {% if user.google_sub %}<span class="badge badge-auth">G Google</span>{% endif %}
                                 {% if user.has_email_pin %}
                                     <span class="badge badge-pin">🔐 PIN-тэй</span>
                                 {% else %}
@@ -534,12 +546,22 @@ async function pinRequest(id, method, body) {
     if (!response.ok || !data.ok) throw new Error(data.message || "Алдаа гарлаа.");
 }
 
-document.getElementById("verify-toggle").addEventListener("change", async (ev) => {
+// Нэвтрэх тохиргооны checkbox-ууд: id → (API key, төлвийн badge, хаахын өмнөх асуулт)
+const AUTH_TOGGLES = {
+    "verify-toggle": {key: "phone_verify_enabled", state: "verify-state", confirmOff:
+        "Утсаар (verify.mn) нэвтрэхийг хаах уу?\n\n" +
+        "Шинэ хэрэглэгч зөвхөн Email / Google-ээр бүртгүүлнэ.\n" +
+        "Email баталгаажуулсан хэрэглэгч PIN-гүй ч \"PIN мартсан\"-аар PIN үүсгээд эсвэл Google-ээр нэвтэрнэ.\n" +
+        "Email-гүй, утасны PIN-гүй хэрэглэгч гарвал хуучин бүртгэлдээ орж чадахгүй."},
+    "google-toggle": {key: "google_login_enabled", state: "google-state", confirmOff:
+        "Google-ээр нэвтрэхийг хаах уу?\n\nЗөвхөн Google-ээр бүртгүүлсэн хэрэглэгчид гарвал " +
+        "Email-ийн \"PIN мартсан\"-аар PIN үүсгэж нэвтэрнэ."},
+};
+
+Object.entries(AUTH_TOGGLES).forEach(([id, cfg]) => document.getElementById(id).addEventListener("change", async (ev) => {
     const box = ev.target;
     const enabled = box.checked;
-    if (!enabled && !confirm(
-        "Утсаар (verify.mn) нэвтрэхийг хаах уу?\n\n" +
-        "Шинэ хэрэглэгч бүртгүүлэх боломжгүй болно. Email PIN-гүй хэрэглэгчид гарвал дахин нэвтэрч чадахгүй.")) {
+    if (!enabled && !confirm(cfg.confirmOff)) {
         box.checked = true;
         return;
     }
@@ -548,21 +570,21 @@ document.getElementById("verify-toggle").addEventListener("change", async (ev) =
         const response = await fetch("/api/admin/auth-settings", {
             method: "POST",
             headers: {"Content-Type": "application/json", "Accept": "application/json"},
-            body: JSON.stringify({phone_verify_enabled: enabled}),
+            body: JSON.stringify({[cfg.key]: enabled}),
         });
         let data = {};
         try { data = await response.json(); } catch (e) {}
         if (!response.ok || !data.ok) throw new Error(data.error || "Хадгалахад алдаа гарлаа.");
-        const st = document.getElementById("verify-state");
-        st.textContent = data.phone_verify_enabled ? "Нээлттэй" : "Хаалттай";
-        st.className = "badge " + (data.phone_verify_enabled ? "badge-active" : "badge-inactive");
+        const st = document.getElementById(cfg.state);
+        st.textContent = data[cfg.key] ? "Нээлттэй" : "Хаалттай";
+        st.className = "badge " + (data[cfg.key] ? "badge-active" : "badge-inactive");
     } catch (e) {
         alert(e.message);
         box.checked = !enabled;
     } finally {
         box.disabled = false;
     }
-});
+}));
 
 async function setPin(id, name) {
     const pin = prompt(`"${name}" хэрэглэгчийн шинэ PIN (4-32 тэмдэгт).\nPIN-тэй бол verify.mn-гүйгээр нэвтэрнэ.`);
