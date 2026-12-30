@@ -5861,6 +5861,7 @@ def get_video_query(video_id):
 # =========================================================
 
 @app.route("/admin/videos")
+@admin_required
 def admin_videos_page():
 
     # Хэрэв admin session шалгадаг бол эндээ оруулна
@@ -5880,6 +5881,7 @@ def admin_videos_page():
     "/api/admin/videos",
     methods=["GET"],
 )
+@admin_required
 def admin_get_videos():
 
     # Хуудаслалт: ?page=1&per_page=100
@@ -5894,13 +5896,25 @@ def admin_get_videos():
     except (TypeError, ValueError):
         page = 1
 
-    total = videos_collection.count_documents({})
+    # ?anime_id=... — зөвхөн тухайн киноны бичлэгүүд (anime_id str/ObjectId аль алинаар)
+    anime_id = (request.args.get("anime_id") or "").strip()
+    query, sort, anime_info = {}, [("created_at", -1), ("_id", -1)], None
+    if anime_id:
+        if not ObjectId.is_valid(anime_id):
+            return jsonify({"success": False, "message": "anime_id буруу байна."}), 400
+        query = {"anime_id": {"$in": [anime_id, ObjectId(anime_id)]}}
+        sort = [("episode_number", 1), ("created_at", 1), ("_id", 1)]   # 1-р ангиас эхэлнэ
+        a = anime_collection.find_one({"_id": ObjectId(anime_id)}, {"name": 1, "name_mn": 1})
+        anime_info = {"id": anime_id, "name": (a or {}).get("name", ""),
+                      "name_mn": (a or {}).get("name_mn", "")}
+
+    total = videos_collection.count_documents(query)
     pages = max(1, (total + per_page - 1) // per_page)
     page = max(1, min(page, pages))
 
     videos = list(
-        videos_collection.find({})
-        .sort([("created_at", -1), ("_id", -1)])  # шинээс хуучин руу; _id нь тогтвортой дараалал өгнө
+        videos_collection.find(query)
+        .sort(sort)  # шүүлтгүй үед шинээс хуучин руу; _id нь тогтвортой дараалал өгнө
         .skip((page - 1) * per_page)
         .limit(per_page)
     )
@@ -5963,6 +5977,7 @@ def admin_get_videos():
         "page": page,
         "pages": pages,
         "per_page": per_page,
+        "anime": anime_info,
     })
 
 
@@ -5974,6 +5989,7 @@ def admin_get_videos():
     "/api/admin/videos/<video_id>",
     methods=["PUT"],
 )
+@admin_required
 def admin_update_video(video_id):
 
     data = request.get_json(
