@@ -1,0 +1,257 @@
+{# Сарын багц худалдаж авах хэсэг — home.html, profile.html-д include хийнэ.
+   Tailwind-аас хамааралгүй (profile нь dark.css ашигладаг) тул өөрийн CSS-тэй. #}
+{% set cards = plan_cards(user) %}
+<section id="plans" class="pl-wrap">
+  <div class="pl-head">
+    <h2>💎 Сарын багц</h2>
+    <p>Багц авбал тухайн төрлийн бүх анги {{ cards[0].days }} хоногийн турш нэмэлт төлбөргүй.</p>
+  </div>
+
+  <div class="pl-grid">
+    {% for c in cards %}
+    <div class="pl-card pl-{{ c.key }}{% if not c.enabled %} pl-off{% endif %}{% if c.expires %} pl-active{% endif %}">
+      <div class="pl-name">{{ c.name }}</div>
+      <div class="pl-price">{{ "{:,}".format(c.price) }}₮<span>/ {{ c.days }} хоног</span></div>
+      <div class="pl-desc">{{ c.desc }} {{ c.days }} хоног үнэгүй</div>
+
+      {% if c.expires %}
+      <div class="pl-badge">✓ Идэвхтэй · {{ c.expires }} хүртэл</div>
+      {% endif %}
+
+      {% if not c.enabled %}
+      <button type="button" class="pl-btn" disabled>Удахгүй</button>
+      {% elif not user %}
+      <a class="pl-btn" href="/login?next=/%23plans">Нэвтэрч худалдаж авах</a>
+      {% else %}
+      <button type="button" class="pl-btn" data-plan="{{ c.key }}"
+              data-name="{{ c.name }}" data-price="{{ c.price }}">
+        {{ 'Сунгах' if c.expires else 'Худалдаж авах' }}
+      </button>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+{% if user %}
+<div id="plModal" class="pl-modal" hidden role="dialog" aria-modal="true" aria-labelledby="plModalTitle">
+  <div class="pl-box">
+    <div class="pl-box-head">
+      <h3 id="plModalTitle">Багц худалдаж авах</h3>
+      <button type="button" class="pl-x" data-pl-close aria-label="Хаах">&times;</button>
+    </div>
+    <p id="plModalSub" class="pl-sub"></p>
+
+    <button type="button" class="pl-pay pl-paylink" data-provider="paylink">
+      <span><b>Paylink</b><small>Онлайнаар төлөх</small></span><span>&rarr;</span>
+    </button>
+    <button type="button" class="pl-pay pl-qpay" data-provider="qpay">
+      <span><b>QPay</b><small>QR уншуулах эсвэл банкны апп-аар</small></span><span>&rarr;</span>
+    </button>
+
+    <div id="plQpay" class="pl-qpanel" hidden>
+      <div id="plBanks" class="pl-banks" hidden></div>
+      <div id="plQrWrap" hidden>
+        <img id="plQr" alt="QPay QR">
+        <small>Банкны апп-аараа QR уншуулна уу</small>
+      </div>
+      <a id="plShort" target="_blank" rel="noopener noreferrer" hidden>QPay хуудсыг нээх</a>
+    </div>
+
+    <div id="plStatus" class="pl-status" hidden></div>
+  </div>
+</div>
+{% endif %}
+
+<style>
+  .pl-wrap { max-width: 80rem; margin: 0 auto; padding: 2.5rem 1.25rem 1rem; color: #e2e8f0; }
+  .pl-head h2 { font-size: 1.5rem; font-weight: 700; margin: 0 0 .35rem; color: #fff; }
+  .pl-head p { margin: 0 0 1.25rem; color: #94a3b8; font-size: .9rem; }
+  .pl-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .pl-card { position: relative; display: flex; flex-direction: column; gap: .5rem; padding: 1.25rem;
+             border-radius: 1rem; background: #0f172a; border: 1px solid #1e293b; }
+  .pl-base { border-color: rgba(16,185,129,.45); box-shadow: 0 10px 30px -15px rgba(16,185,129,.5); }
+  .pl-plus { border-color: rgba(99,102,241,.35); }
+  .pl-pro  { border-color: rgba(245,158,11,.35); }
+  .pl-off  { opacity: .55; }
+  .pl-name { font-size: 1.1rem; font-weight: 800; color: #fff; }
+  .pl-price { font-size: 1.6rem; font-weight: 800; color: #fff; }
+  .pl-price span { font-size: .8rem; font-weight: 500; color: #94a3b8; margin-left: .35rem; }
+  .pl-desc { font-size: .85rem; color: #94a3b8; flex: 1; }
+  .pl-badge { font-size: .78rem; font-weight: 700; color: #4ade80; background: rgba(34,197,94,.12);
+              border-radius: 999px; padding: .3rem .7rem; align-self: flex-start; }
+  .pl-btn { display: block; width: 100%; margin: .25rem 0 0; padding: .7rem 1rem; border: 0; border-radius: .75rem;
+            background: #10b981; color: #fff; font-weight: 700; font-size: .95rem; text-align: center;
+            text-decoration: none; cursor: pointer; transition: background .15s, transform .1s; }
+  .pl-btn:hover { background: #059669; }
+  .pl-btn:active { transform: scale(.98); }
+  .pl-btn:disabled { background: #334155; color: #94a3b8; cursor: not-allowed; transform: none; }
+
+  .pl-modal { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
+              padding: 1rem; background: rgba(0,0,0,.75); backdrop-filter: blur(4px); }
+  .pl-modal[hidden] { display: none; }
+  .pl-box { width: 100%; max-width: 24rem; max-height: 92vh; overflow-y: auto; padding: 1.5rem; border-radius: 1rem;
+            background: #0f172a; border: 1px solid #334155; color: #e2e8f0; }
+  .pl-box-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .pl-box-head h3 { margin: 0; font-size: 1.2rem; color: #fff; }
+  .pl-x { background: none; border: 0; color: #94a3b8; font-size: 1.6rem; line-height: 1; cursor: pointer; width: auto; padding: 0; margin: 0; }
+  .pl-sub { margin: .4rem 0 1rem; font-size: .88rem; color: #94a3b8; }
+  .pl-pay { display: flex; justify-content: space-between; align-items: center; width: 100%; margin: 0 0 .75rem;
+            padding: 1rem; border-radius: .75rem; text-align: left; color: #fff; cursor: pointer; font-size: 1rem; }
+  .pl-pay small { display: block; font-size: .75rem; color: #94a3b8; margin-top: .2rem; font-weight: 400; }
+  .pl-pay:disabled { opacity: .6; cursor: wait; }
+  .pl-paylink { border: 1px solid rgba(245,158,11,.5); background: rgba(245,158,11,.1); }
+  .pl-qpay { border: 1px solid rgba(14,165,233,.5); background: rgba(14,165,233,.1); }
+  .pl-qpanel { margin: 0 0 .75rem; padding: 1rem; border-radius: .75rem; background: #fff; color: #475569; text-align: center; }
+  .pl-qpanel[hidden], .pl-qpanel [hidden] { display: none; }
+  .pl-qpanel img#plQr { display: block; width: 13rem; height: 13rem; object-fit: contain; margin: 0 auto .25rem; }
+  .pl-qpanel small { font-size: .75rem; }
+  .pl-qpanel #plShort { display: block; margin-top: .5rem; font-weight: 700; color: #0284c7; text-decoration: underline; }
+  .pl-banks { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem; max-height: 14rem; overflow-y: auto; }
+  .pl-banks a { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: .25rem;
+                border-radius: .6rem; font-size: 10px; line-height: 1.2; color: #475569; text-decoration: none; }
+  .pl-banks a:hover { background: #f1f5f9; }
+  .pl-banks img { width: 2.5rem; height: 2.5rem; border-radius: .6rem; object-fit: cover; }
+  .pl-status { padding: .9rem 1rem; border-radius: .75rem; background: #1e293b; border: 1px solid #334155; font-size: .88rem; }
+  .pl-status.ok { color: #4ade80; }
+  .pl-status.err { color: #f87171; }
+</style>
+
+{% if user %}
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const modal = $("plModal");
+  let plan = null, paymentId = null, timer = null, busy = false, checking = false;
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+
+  function status(text, cls) {
+    const el = $("plStatus");
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.className = "pl-status" + (cls ? " " + cls : "");
+  }
+
+  function open(btn) {
+    plan = btn.dataset.plan;
+    $("plModalTitle").textContent = btn.dataset.name + " багц";
+    $("plModalSub").textContent = Number(btn.dataset.price).toLocaleString("en-US") +
+        "₮ · {{ cards[0].days }} хоног · Төлбөрийн хэлбэрээ сонгоно уу.";
+    $("plQpay").hidden = true;
+    status(paymentId ? "Өмнөх төлбөрийн төлөвийг шалгаж байна..." : "");
+    modal.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
+  function close() {
+    modal.hidden = true;
+    document.body.style.overflow = "";   // Төлбөр шалгалт үргэлжилнэ
+  }
+
+  document.querySelectorAll("[data-plan]").forEach(b => b.addEventListener("click", () => open(b)));
+  modal.addEventListener("click", e => { if (e.target === modal || e.target.closest("[data-pl-close]")) close(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
+
+  function done() {
+    clearInterval(timer); timer = null; paymentId = null;
+    $("plQpay").hidden = true;
+    status("Төлбөр амжилттай! Багц идэвхжлээ.", "ok");
+    setTimeout(() => location.reload(), 1200);
+  }
+
+  async function create(provider, btn) {
+    if (!plan || busy) return;
+    busy = true;
+    btn.disabled = true;
+    // Popup blocker-оос сэргийлж tab-ийг click дотор нээнэ
+    const tab = provider === "paylink" ? window.open("about:blank", "_blank") : null;
+    if (tab) { tab.opener = null; tab.document.body.textContent = "Paylink төлбөрийн хуудас нээж байна..."; }
+    $("plQpay").hidden = true;
+    status("Нэхэмжлэх үүсгэж байна...");
+    try {
+      const r = await fetch("/plan/create/" + encodeURIComponent(plan) + "?provider=" + provider,
+                            { method: "POST", credentials: "same-origin" });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 401) { if (tab) tab.close(); location.href = "/login?next=/%23plans"; return; }
+      if (!r.ok) throw new Error(d.error || "Нэхэмжлэх үүсгэхэд алдаа гарлаа.");
+      if (d.status === "paid") { if (tab) tab.close(); done(); return; }
+
+      paymentId = d.payment_id;
+      if (provider === "paylink") {
+        if (tab && !tab.closed) tab.location.replace(d.payment_link);
+        else {
+          const a = $("plShort");
+          a.href = d.payment_link; a.textContent = "Paylink хуудсыг нээх"; a.hidden = false;
+          $("plBanks").hidden = true; $("plQrWrap").hidden = true; $("plQpay").hidden = false;
+        }
+        status("Төлбөр хүлээж байна...");
+      } else {
+        renderQpay(d);
+        status("QR уншуулж эсвэл банкаа сонгож төлнө үү. Төлбөр хүлээж байна...");
+      }
+      clearInterval(timer);
+      timer = setInterval(check, 5000);
+      check();
+    } catch (e) {
+      if (tab && !tab.closed) tab.close();
+      status(e.message, "err");
+    } finally {
+      busy = false;
+      btn.disabled = false;
+    }
+  }
+  document.querySelectorAll("#plModal [data-provider]").forEach(b =>
+      b.addEventListener("click", () => create(b.dataset.provider, b)));
+
+  function renderQpay(d) {
+    const qr = d.qr_image || "";
+    if (qr) $("plQr").src = /^(data:|https?:)/.test(qr) ? qr : "data:image/png;base64," + qr;
+    const short = $("plShort");
+    short.textContent = "QPay хуудсыг нээх";
+    short.hidden = !d.short_url;
+    if (d.short_url) short.href = d.short_url;
+
+    const banks = $("plBanks");
+    banks.replaceChildren();
+    (d.urls || []).filter(u => /^[a-z][a-z0-9+.-]*:/i.test(u.link || "") &&
+                               !/^(javascript|data|vbscript):/i.test(u.link)).forEach(u => {
+      const a = document.createElement("a");
+      a.href = u.link;
+      a.title = u.name || "";
+      if (u.logo) { const img = document.createElement("img"); img.src = u.logo; img.alt = ""; a.appendChild(img); }
+      const s = document.createElement("span"); s.textContent = u.name || "Банк"; a.appendChild(s);
+      banks.appendChild(a);
+    });
+    const hasBanks = banks.children.length > 0;
+    banks.hidden = !(hasBanks && (isMobile || !qr));
+    $("plQrWrap").hidden = !(qr && (!isMobile || !hasBanks));
+    $("plQpay").hidden = false;
+  }
+
+  async function check() {
+    if (!paymentId || checking) return;
+    checking = true;
+    const id = paymentId;
+    try {
+      const r = await fetch("/payment/check/" + encodeURIComponent(id), { credentials: "same-origin", cache: "no-store" });
+      const d = await r.json().catch(() => ({}));
+      if (id !== paymentId) return;
+      if (!r.ok) throw new Error(d.error || "Төлбөр шалгахад алдаа гарлаа.");
+      if (d.status === "paid") done();
+      else if (d.status === "cancelled" || d.status === "cancelling") {
+        clearInterval(timer); timer = null; paymentId = null;
+        $("plQpay").hidden = true;
+        status("Нэхэмжлэхийн хугацаа дууссан. Дахин төлбөрийн хэлбэрээ сонгоно уу.", "err");
+      }
+    } catch (e) {
+      console.error("Plan payment check error:", e);
+    } finally {
+      checking = false;
+    }
+  }
+  // Paylink tab / банкны апп-аас буцаж ирэхэд шууд шалгана
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+})();
+</script>
+{% endif %}

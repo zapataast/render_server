@@ -68,9 +68,13 @@
                     </td>
                     <td class="px-4 py-2">
                         <div class="font-medium">{{ r.anime_name or '—' }}</div>
+                        {% if r.kind == 'plan' %}
+                        <div class="text-xs text-slate-500">{{ r.video_title }}</div>
+                        {% else %}
                         <a class="text-xs text-slate-500 hover:text-indigo-600" href="/watch/{{ r.video_id }}" target="_blank">
                             {% if r.episode_number is not none %}{{ r.episode_number }}-р анги · {% endif %}{{ r.video_title }}
                         </a>
+                        {% endif %}
                     </td>
                     <td class="px-4 py-2 text-right whitespace-nowrap">{{ "{:,}".format((r.amount or 0)|int) }}₮</td>
                     <td class="px-4 py-2">

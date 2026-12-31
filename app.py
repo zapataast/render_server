@@ -2423,6 +2423,10 @@ def admin_purchases():
         r["video_title"] = v.get("title") or "—"
         r["episode_number"] = v.get("episode_number")
         r["anime_name"] = a.get("name_mn") or a.get("name") or ""
+        if r.get("kind") == "plan":
+            plan = PLANS.get(r.get("plan"), {})
+            r["anime_name"] = "💎 Сарын багц"
+            r["video_title"] = f"{plan.get('name') or r.get('plan')} багц ({PLAN_DAYS} хоног)"
         ca = r.get("created_at")
         r["created_at"] = ca + timedelta(hours=8) if isinstance(ca, datetime) else None  # Улаанбаатар
 
@@ -3054,12 +3058,108 @@ def find_active_purchase(user_id, video_id):
 def mark_purchase_paid(purchase_id):
     now = datetime.now(timezone.utc)
     update = {"status": "paid", "paid_at": now}
-    if RENTAL_DAYS > 0:
+    doc = purchases_collection.find_one({"_id": purchase_id}, {"kind": 1, "plan": 1, "user_id": 1})
+    if doc and doc.get("kind") == "plan":
+        # Идэвхтэй багц байвал дуусах өдрөөс нь сунгана (хугацаа шатахгүй)
+        current = active_plans(doc.get("user_id")).get(doc.get("plan"))
+        update["expires_at"] = max(now, current or now) + timedelta(days=PLAN_DAYS)
+    elif RENTAL_DAYS > 0:
         update["expires_at"] = now + timedelta(days=RENTAL_DAYS)
     purchases_collection.update_one(
         {"_id": purchase_id, "status": "pending"},
         {"$set": update},
     )
+
+
+# ============================================================
+# САРЫН БАГЦ — шинэ коллекц үүсгэхгүй, purchases-д kind="plan" бичлэгээр хадгална.
+# Base багц идэвхтэй бол price_type="base" бүх анги PLAN_DAYS хоног үнэгүй.
+# ============================================================
+PLAN_DAYS = 30
+PLANS = {
+    "base": {"name": "Base", "covers": {"base"}, "enabled": True,
+             "desc": "Base төрлийн бүх анги"},
+    "plus": {"name": "Plus", "covers": {"base", "plus"}, "enabled": False,
+             "desc": "Base + Plus төрлийн бүх анги"},
+    "pro":  {"name": "Pro", "covers": {"base", "plus", "pro"}, "enabled": False,
+             "desc": "Бүх төлбөртэй анги"},
+}
+
+
+def plan_price(plan):
+    """Багцын үнэ (₮). Env: PLAN_PRICE_BASE, PLAN_PRICE_PLUS, PLAN_PRICE_PRO"""
+    try:
+        return int(os.getenv(f"PLAN_PRICE_{plan.upper()}", "5000"))
+    except ValueError:
+        return 5000
+
+
+def active_plans(user_id):
+    """{plan: expires_at (UTC)} — хэрэглэгчийн хугацаа нь дуусаагүй багцууд."""
+    if not user_id:
+        return {}
+    out = {}
+    for p in purchases_collection.find({
+        "user_id": {"$in": _id_variants(user_id)},
+        "kind": "plan",
+        "status": "paid",
+        "expires_at": {"$gt": datetime.now(timezone.utc)},
+    }, {"plan": 1, "expires_at": 1}):
+        plan, exp = p.get("plan"), p.get("expires_at")
+        if plan not in PLANS or not isinstance(exp, datetime):
+            continue
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if plan not in out or exp > out[plan]:
+            out[plan] = exp
+    return out
+
+
+def plan_covered_types(user_id):
+    """Идэвхтэй багцаар нээгдэх price_type-ууд, ж: {"base"}"""
+    types = set()
+    for plan in active_plans(user_id):
+        types |= PLANS[plan]["covers"]
+    return types
+
+
+def has_video_access(user_id, video):
+    """Үнэгүй, багцад багтсан, эсвэл тус ангийг түрээсэлсэн бол True."""
+    price_type = str(video.get("price_type") or "free").lower()
+    if price_type == "free":
+        return True
+    if price_type in plan_covered_types(user_id):
+        return True
+    return find_active_purchase(user_id, video["_id"]) is not None
+
+
+def plan_cards(user=None):
+    """Нүүр / профайл дээрх багцын картууд (template-ээс дуудна)."""
+    uid = (user or {}).get("_id") or session.get("user_id")
+    try:
+        mine = active_plans(uid) if uid else {}
+    except Exception as e:
+        print("[plans] active_plans failed:", e)
+        mine = {}
+    cards = []
+    for key, p in PLANS.items():
+        exp = mine.get(key)
+        cards.append({
+            "key": key,
+            "name": p["name"],
+            "desc": p["desc"],
+            "enabled": p["enabled"],
+            "price": plan_price(key),
+            "days": PLAN_DAYS,
+            # Улаанбаатарын цагаар
+            "expires": (exp + timedelta(hours=8)).strftime("%Y-%m-%d") if exp else None,
+        })
+    return cards
+
+
+@app.context_processor
+def _inject_plan_cards():
+    return {"plan_cards": plan_cards}
 
 
 # Paylink invoice status: pending / paid / canceled / expired
@@ -3275,7 +3375,13 @@ def get_paid_video_ids(user_id, videos):
         },
         {"video_id": 1},
     )
-    return {str(p["video_id"]) for p in purchases}
+    ids = {str(p["video_id"]) for p in purchases}
+    # Идэвхтэй багцад багтах төрлийн ангиуд мөн нээлттэй
+    covered = plan_covered_types(user_id)
+    if covered:
+        ids |= {str(v["_id"]) for v in videos
+                if str(v.get("price_type") or "free").lower() in covered}
+    return ids
 
 
 def watch_og_meta(video_id):
@@ -4733,6 +4839,10 @@ def payment(video_id):
     if amount <= 0:
         return jsonify({"error": "Энэ анги үнэгүй."}), 400
 
+    # Идэвхтэй багцад багтсан анги — төлбөргүй
+    if str(video.get("price_type") or "free").lower() in plan_covered_types(user_id):
+        return jsonify({"status": "paid", "video_id": str(video_id)}), 200
+
     # Аль хэдийн авсан бол дахин нэхэмжлэх үүсгэхгүй
     active = find_active_purchase(user_id, video_id)
     if active:
@@ -4760,6 +4870,19 @@ def payment(video_id):
         extend_session_for_purchase(pending["_id"])
         return jsonify({"status": "paid", "video_id": str(video_id)}), 200
 
+    fields, out, err = create_invoice(amount, provider)
+    if err:
+        return jsonify({"error": err}), 502
+    store_invoice(pending, fields, provider, old_invid, old_provider, old_status,
+                  {"user_id": user_id, "video_id": str(video_id)})
+    return jsonify(out), 200
+
+
+def create_invoice(amount, provider):
+    """
+    Paylink / verify.mn QPay нэхэмжлэх үүсгэнэ.
+    Буцаах: (purchase-д хадгалах fields, browser-т өгөх out, алдааны текст эсвэл None)
+    """
     chars = "ABCDEF123456789"
     msg = 'Нэхэмжлэх: ' + "".join(secrets.choice(chars) for _ in range(6))
 
@@ -4778,13 +4901,13 @@ def payment(video_id):
             code, data = create_invoice_verify(amount, msg, idem_key)
         except Exception as e:
             print("❌ verify.mn QPay create error:", e)
-            return jsonify({"error": "QPay-тэй холбогдож чадсангүй. Дахин оролдоно уу."}), 502
+            return None, None, "QPay-тэй холбогдож чадсангүй. Дахин оролдоно уу."
 
         body = _verify_body(data)
         invoice_id = body.get("id") or body.get("invoice_id") or body.get("invoiceId")
         print("[QPAY CREATE]", code, idem_key, data)
         if code not in (200, 201) or not invoice_id:
-            return jsonify({"error": "QPay нэхэмжлэх үүсгэхэд алдаа гарлаа."}), 502
+            return None, None, "QPay нэхэмжлэх үүсгэхэд алдаа гарлаа."
 
         urls = []
         for u in body.get("urls") or body.get("deeplinks") or []:
@@ -4807,18 +4930,23 @@ def payment(video_id):
             result = create_invoice_paylink(amount, msg)
         except Exception as e:
             print("❌ Paylink create error:", e)
-            return jsonify({"error": "Paylink-тэй холбогдож чадсангүй. Дахин оролдоно уу."}), 502
+            return None, None, "Paylink-тэй холбогдож чадсангүй. Дахин оролдоно уу."
 
         if result.get("response_code") != "RC000000":
-            return jsonify({"error": "Paylink нэхэмжлэх үүсгэхэд алдаа гарлаа."}), 502
+            return None, None, "Paylink нэхэмжлэх үүсгэхэд алдаа гарлаа."
 
         resp = result.get("response") or {}
         payment_link = resp.get("payment_link")
         if not payment_link:
-            return jsonify({"error": "Paylink төлбөрийн холбоос олдсонгүй."}), 502
+            return None, None, "Paylink төлбөрийн холбоос олдсонгүй."
         fields["payment_id"] = resp.get("invid")   # Paylink invoice id
         out["payment_link"] = payment_link
 
+    return fields, out, None
+
+
+def store_invoice(pending, fields, provider, old_invid, old_provider, old_status, new_doc):
+    """Шинэ нэхэмжлэхийг pending бичлэгт шинэчилнэ, байхгүй бол new_doc-оор үүсгэнэ."""
     if pending:
         # Шинэ нэхэмжлэхээр шинэчилнэ — хуучин msg-ээр шалгаад 404 авахаас сэргийлнэ
         purchases_collection.update_one(
@@ -4831,8 +4959,50 @@ def payment(video_id):
         if old_invid and old_provider == "paylink" and old_status == "pending":
             paylink_cancel_invoice(old_invid)
     else:
-        purchases_collection.insert_one({"user_id": user_id, "video_id": str(video_id), **fields})
+        purchases_collection.insert_one({**new_doc, **fields})
 
+
+@app.post("/plan/create/<plan>")
+def plan_create(plan):
+    """Сарын багцын нэхэмжлэх үүсгэнэ. Шалгалт нь /payment/check/<msg>-ээр явна."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify({"error": "Нэвтэрч орно уу."}), 401
+
+    p = PLANS.get(plan)
+    if not p:
+        return jsonify({"error": "Багц олдсонгүй."}), 404
+    if not p["enabled"]:
+        return jsonify({"error": f"{p['name']} багц одоогоор идэвхгүй байна."}), 400
+
+    provider = str(request.args.get("provider") or "paylink").lower()
+    if provider not in ("paylink", "qpay"):
+        return jsonify({"error": "Төлбөрийн хэлбэр буруу."}), 400
+
+    pending = purchases_collection.find_one({
+        "user_id": {"$in": _id_variants(user_id)},
+        "kind": "plan",
+        "plan": plan,
+        "status": "pending",
+    })
+    old_invid = (pending or {}).get("payment_id")
+    old_provider = (pending or {}).get("provider") or "paylink"
+    old_status = invoice_status(pending) if old_invid else None
+    if old_status == "paid":
+        mark_purchase_paid(pending["_id"])
+        extend_session_for_purchase(pending["_id"])
+        return jsonify({"status": "paid", "kind": "plan", "plan": plan}), 200
+
+    fields, out, err = create_invoice(plan_price(plan), provider)
+    if err:
+        return jsonify({"error": err}), 502
+    store_invoice(pending, fields, provider, old_invid, old_provider, old_status, {
+        "user_id": user_id,
+        "kind": "plan",
+        "plan": plan,
+        # video_id-гүй бичлэг (user_id, video_id) индекстэй мөргөлдөхгүйн тулд давтагдашгүй утга
+        "video_id": f"plan:{plan}:{secrets.token_hex(6)}",
+    })
     return jsonify(out), 200
 @app.get("/api/comments")
 def api_comments_list():
@@ -4893,13 +5063,15 @@ def check_payment(msg):
     if not purchase:
         return jsonify({"error": "Төлбөр олдсонгүй"}), 404
 
+    def paid_response():
+        if purchase.get("kind") == "plan":
+            return jsonify({"status": "paid", "kind": "plan", "plan": purchase.get("plan")})
+        return jsonify({"status": "paid", "video_id": str(purchase["video_id"])})
+
     if purchase.get("status") == "paid":
         # Background-аар (цуцлах шалгалт г.м.) paid болсон бол энд сунгана
         extend_session_for_purchase(purchase["_id"])
-        return jsonify({
-            "status": "paid",
-            "video_id": str(purchase["video_id"])
-        })
+        return paid_response()
 
     if purchase.get("status") != "pending":
         return jsonify({"status": purchase.get("status")})
@@ -4915,11 +5087,7 @@ def check_payment(msg):
     if pl_status == "paid":
         mark_purchase_paid(purchase["_id"])
         extend_session_for_purchase(purchase["_id"])
-
-        return jsonify({
-            "status": "paid",
-            "video_id": str(purchase["video_id"])
-        })
+        return paid_response()
 
     # Paylink талдаа цуцлагдсан / хугацаа дууссан — browser-ийн шалгалтыг зогсооно
     if pl_status in PAYLINK_CLOSED_STATUSES:
@@ -4992,7 +5160,7 @@ def stream_video(video_id):
     # Admin хэрэглэгч төлбөргүй үзнэ
     if video.get('price_type', 'free') != 'free' and not is_admin(user):
         # str / ObjectId хоёуланг нь, хугацаа нь дуусаагүй paid бичлэгийг хайна
-        if find_active_purchase(user["_id"], video_id) is None:
+        if not has_video_access(user["_id"], video):
             print("❌❌ видеог худалдаж аваагүй байна")
             abort(404)
 
